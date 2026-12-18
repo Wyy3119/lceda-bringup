@@ -85,6 +85,22 @@ PYTHONPATH=src python -m lceda_bringup gate <path/to/project.eprj3>
 PYTHONPATH=src python -m lceda_bringup mcp
 ```
 
+### AI 宿主 MCP 一键接入配置示例（Cursor / Claude Code / Antigravity / WorkBuddy）
+
+```json
+{
+  "mcpServers": {
+    "lceda-bringup": {
+      "command": "python",
+      "args": ["-m", "lceda_bringup", "mcp"],
+      "env": {
+        "PYTHONPATH": "/path/to/lceda-bringup/src"
+      }
+    }
+  }
+}
+```
+
 ---
 
 ## 迭代路线图与验收状态

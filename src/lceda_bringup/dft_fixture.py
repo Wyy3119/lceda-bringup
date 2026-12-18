@@ -18,10 +18,12 @@ import hashlib
 import json
 import math
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .circuit_audit import is_gnd_net, run_circuit_audit
+from .drc_runner import build_official_eprj3_index
 from .models import BoardProject, Pad
 from .project_loader import MIL_TO_MM, load_project
 
@@ -362,44 +364,64 @@ def generate_pogo_fixture_eprj3(
             dut_mh_idx += 1
             tooling_holes.append((f"DUT_MH{dut_mh_idx}", round(pad.x_mm, 3), round(pad.y_mm, 3), round(pad.hole_mm, 2)))
 
-    # 3. 按官方 .epcb2 格式组装多文档日志（LF 行尾 + 16 位十六进制 ID + 单调 ticket）
+    # 3. 按官方 V4.1.78 .epcb2 格式组装多文档日志（LF 行尾 + 16 位十六进制 ID + 高位单调 ticket）
     dev_uuid = _hex16("device:POGO_PIN_R75_3S")
     fp_uuid = _hex16("footprint:POGO_R75_1.3MM")
+    board_uuid = _hex16(f"board:{fname}")
     pcb_uuid = _hex16(f"pcb:{fname}")
+    now_ms = int(time.time() * 1000)
     drill_mil = round(pogo_drill_mm * MM_TO_MIL, 2)
     pad_mil = round(pogo_pad_mm * MM_TO_MIL, 2)
 
-    ticket = 0
+    ticket = 30000
 
-    def rec(rtype: str, rid: str, body: Dict[str, Any]) -> str:
+    def rec(rtype: str, rid: Optional[str], body: Dict[str, Any]) -> str:
         nonlocal ticket
         ticket += 1
-        hdr = {"type": rtype, "ticket": ticket, "id": rid}
+        if rtype == "DOCHEAD":
+            hdr: Dict[str, Any] = {"type": "DOCHEAD", "ticket": ticket}
+        else:
+            hdr = {"type": rtype, "ticket": ticket, "id": rid}
         return f"{json.dumps(hdr, ensure_ascii=False, separators=(',', ':'))}||{json.dumps(body, ensure_ascii=False, separators=(',', ':'))}|"
+
+    def make_attr(parent_id: str, local_suffix: str, key: str, value: str, x: Optional[float] = None, y: Optional[float] = None, visible: bool = False, z: int = 1) -> str:
+        return rec("ATTR", f"{parent_id}{local_suffix}", {
+            "partitionId": "", "groupID": 0, "parentId": parent_id, "layerId": 3,
+            "x": x, "y": y, "key": key, "value": value,
+            "keyVisible": False, "valueVisible": visible,
+            "fontFamily": "default", "fontSize": 40, "strokeWidth": 6,
+            "bold": 0, "italic": 0, "origin": "LEFT_BOTTOM", "angle": 0,
+            "reverse": False, "expansion": 0, "mirror": False, "locked": False,
+            "zIndex": z, "specialColor": None,
+        })
 
     epcb_lines: List[str] = [
         # DEVICE 文档块
-        rec("DOCHEAD", dev_uuid, {"docType": "DEVICE", "uuid": dev_uuid}),
+        rec("DOCHEAD", None, {"docType": "DEVICE", "client": "000aca670fe0b55c", "uuid": dev_uuid, "updateTime": now_ms, "version": str(now_ms), "editVersion": "4.1.78", "user": {}}),
         rec("META", "META", {
             "title": "POGO_PIN_R75_3S",
             "tags": ["测试治具", "弹簧探针(Pogo-Pin)"],
             "description": f"P75/R75 针床测试探针套管（钻孔 {pogo_drill_mm} mm / 焊盘 {pogo_pad_mm} mm）",
+            "source": "",
         }),
-        # FOOTPRINT 文档块
-        rec("DOCHEAD", fp_uuid, {"docType": "FOOTPRINT", "uuid": fp_uuid}),
-        rec("META", "META", {"title": "POGO_R75_1.3MM"}),
+        # FOOTPRINT 文档块（严格使用 V4.1.78 holeType/padType 字段）
+        rec("DOCHEAD", None, {"docType": "FOOTPRINT", "client": "000aca670fe0b55c", "uuid": fp_uuid, "updateTime": now_ms, "version": str(now_ms), "editVersion": "4.1.78", "user": {}}),
+        rec("META", "META", {"title": "POGO_R75_1.3MM", "description": "", "tags": ["Pogo-Pin"], "source": ""}),
         rec("PAD", "e1", {
-            "num": "1",
-            "layerId": 12,
-            "centerX": 0,
-            "centerY": 0,
-            "plated": True,
-            "hole": {"shape": "ROUND", "width": drill_mil, "height": drill_mil},
-            "defaultPad": {"shape": "ELLIPSE", "width": pad_mil, "height": pad_mil},
+            "groupId": 0, "netName": "", "layerId": 12, "num": "1",
+            "centerX": 0, "centerY": 0, "padAngle": 0,
+            "hole": {"holeType": "ROUND", "width": drill_mil, "height": drill_mil, "cornerRadius": 0},
+            "defaultPad": {"padType": "ELLIPSE", "width": pad_mil, "height": pad_mil},
+            "specialPad": [], "padOffsetX": 0, "padOffsetY": 0, "relativeAngle": 0,
+            "plated": True, "padType": "NORMAL",
+            "topSolderExpansion": None, "bottomSolderExpansion": None,
+            "topPasteExpansion": None, "bottomPasteExpansion": None,
+            "locked": False, "zIndex": 1, "connectMode": None,
+            "spokeSpace": None, "spokeWidth": None, "spokeAngle": None, "padLen": 0,
         }),
-        # 主 PCB 文档块
-        rec("DOCHEAD", pcb_uuid, {"docType": "PCB", "uuid": pcb_uuid}),
-        rec("META", "META", {"title": fname}),
+        # 主 PCB 文档块（uuid 与 .eprj3 profile.pcbs 严格对齐）
+        rec("DOCHEAD", None, {"docType": "PCB", "client": "000aca670fe0b55c", "uuid": pcb_uuid, "updateTime": now_ms, "version": str(now_ms), "editVersion": "4.1.78", "user": {}}),
+        rec("META", "META", {"title": fname, "parent": "", "source": "", "board": board_uuid, "zIndex": None}),
     ]
 
     # 优先继承待测板官方板级 LAYER/RULE 样板，否则写出最小标准层定义
@@ -430,18 +452,21 @@ def generate_pogo_fixture_eprj3(
         "locked": False, "zIndex": -1, "polyType": "NORMAL",
     }))
 
-    # 定位孔 / 导柱孔（非金属化独立孔，严禁绑定电气网络）
+    # 定位孔 / 导柱孔（非金属化独立孔，严禁绑定电气网络，完整 V4.1.78 PAD 结构）
     for mh_name, mx, my, dia in tooling_holes:
         h_mil = round(dia * MM_TO_MIL, 2)
         epcb_lines.append(rec("PAD", _hex16(f"mh:{mh_name}:{mx}:{my}"), {
-            "num": mh_name,
-            "netName": "",
-            "layerId": 12,
-            "centerX": round(mx * MM_TO_MIL, 2),
-            "centerY": round(my * MM_TO_MIL, 2),
-            "plated": False,
-            "hole": {"shape": "ROUND", "width": h_mil, "height": h_mil},
-            "defaultPad": {"shape": "ELLIPSE", "width": h_mil, "height": h_mil},
+            "partitionId": "", "groupId": 0, "netName": "", "layerId": 12, "num": mh_name,
+            "centerX": round(mx * MM_TO_MIL, 2), "centerY": round(my * MM_TO_MIL, 2), "padAngle": 0,
+            "hole": {"holeType": "ROUND", "width": h_mil, "height": h_mil, "cornerRadius": 0},
+            "defaultPad": {"padType": "ELLIPSE", "width": h_mil, "height": h_mil},
+            "specialPad": [], "padOffsetX": 0, "padOffsetY": 0, "relativeAngle": 0,
+            "plated": False, "padType": "NORMAL",
+            "topSolderExpansion": None, "bottomSolderExpansion": None,
+            "topPasteExpansion": None, "bottomPasteExpansion": None,
+            "locked": False, "zIndex": -1, "connectMode": None,
+            "spokeSpace": None, "spokeWidth": None, "spokeAngle": None,
+            "unusedInnerLayers": [], "padLen": 0, "propagationDelay": 0, "attrsMap": {},
         }))
 
     # 1:1 放置全部 Pogo-Pin 探针器件 + 网络定义 + PAD_NET
@@ -460,23 +485,17 @@ def generate_pogo_fixture_eprj3(
             "partitionId": "", "groupId": 0, "layerId": 1,
             "x": x_mil, "y": y_mil, "angle": 0,
             "attrs": {
+                "Unique ID": "", "Reuse Block": "", "Group ID": "", "Channel ID": "",
                 "DeviceName": json.dumps({"name": "POGO_PIN_R75_3S", "source": "", "uuid": dev_uuid}, ensure_ascii=False),
-                "Designator": des,
-                "Footprint": fp_uuid,
             },
             "locked": False, "zIndex": -1, "pinSwap": False,
             "pinSwapInfo": {f"{cid}e1": {"pinClass": "", "differentialPairClass": ""}},
             "footprintPrimitives": True,
         }))
-        epcb_lines.append(rec("ATTR", f"{cid}e15", {
-            "parentId": cid, "layerId": 3, "key": "Footprint", "value": fp_uuid,
-        }))
-        epcb_lines.append(rec("ATTR", f"{cid}e16", {
-            "parentId": cid, "layerId": 3, "key": "Designator", "value": des, "x": x_mil, "y": y_mil, "angle": 0,
-        }))
-        epcb_lines.append(rec("ATTR", f"{cid}e17", {
-            "parentId": cid, "layerId": 3, "key": "Value", "value": item["dut_net"], "x": x_mil, "y": y_mil, "angle": 0,
-        }))
+        epcb_lines.append(make_attr(cid, "ee0", "Footprint", fp_uuid, visible=False, z=-1))
+        epcb_lines.append(make_attr(cid, "e0", "Device", dev_uuid, visible=False, z=-1))
+        epcb_lines.append(make_attr(cid, "e2", "Designator", des, x=x_mil + 30, y=y_mil + 30, visible=True, z=2))
+        epcb_lines.append(make_attr(cid, "e1", "Name", item["dut_net"], x=x_mil + 30, y=y_mil - 50, visible=False, z=1))
         epcb_lines.append(rec("PAD_NET", json.dumps(["PAD_NET", cid, "1", "e1"], ensure_ascii=False), {
             "partitionId": "", "padNet": fnet, "padLen": None, "propagationDelay": None, "attrsMap": {},
         }))
@@ -486,14 +505,13 @@ def generate_pogo_fixture_eprj3(
     epcb_path.write_text("\n".join(epcb_lines) + "\n", encoding="utf-8", newline="\n")
 
     eprj3_path = proj_dir / f"{fname}.eprj3"
-    eprj3_meta = {
-        "title": fname,
-        "version": "3.0",
-        "generator": "lceda-bringup-dft-fixture",
-        "dut_source": project.pcb_name,
-        "probe_count": len(placed_probes),
-        "pogo_spec": {"drill_mm": pogo_drill_mm, "pad_mm": pogo_pad_mm, "min_pitch_mm": min_pogo_pitch_mm},
-    }
+    eprj3_meta = build_official_eprj3_index(
+        project_name=fname,
+        pcb_title=fname,
+        pcb_uuid=pcb_uuid,
+        board_uuid=board_uuid,
+        description=f"1:1 Pogo-Pin Test Fixture generated by LCEDA-Bringup for {project.pcb_name} ({len(placed_probes)} probes)",
+    )
     eprj3_path.write_text(json.dumps(eprj3_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     # 写出探针坐标表 fixture_pinmap.csv

@@ -96,8 +96,84 @@ def _default_exec(cmd: List[str], timeout_sec: int) -> Tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def _extract_pcb_doc_uuid(epcb_text: str, fallback_uuid: str) -> str:
+    """从 .epru / .epcb2 文本提取主 PCB 文档的 DOCHEAD uuid。"""
+    for raw in epcb_text.splitlines():
+        s = raw.strip()
+        if "||" not in s or '"DOCHEAD"' not in s:
+            continue
+        h_part, b_part = s.split("||", 1)
+        try:
+            hdr = json.loads(h_part)
+            if hdr.get("type") != "DOCHEAD":
+                continue
+            body = json.loads(b_part[:-1] if b_part.endswith("|") else b_part)
+            if isinstance(body, dict) and str(body.get("docType", "")).upper() == "PCB" and body.get("uuid"):
+                return str(body["uuid"])
+        except json.JSONDecodeError:
+            continue
+    return fallback_uuid
+
+
+def build_official_eprj3_index(
+    project_name: str,
+    pcb_title: str,
+    pcb_uuid: str,
+    board_uuid: str,
+    description: str = "",
+) -> Dict[str, Any]:
+    """构造严格符合嘉立创 EDA 专业版 V4.1+ 规范的 `.eprj3` 文件夹工程索引结构。"""
+    now_ms = int(time.time() * 1000)
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    owner_uuid = "cf3e77014f4c4858906373b314a7d2f5"
+    return {
+        "name": project_name,
+        "owner_uuid": owner_uuid,
+        "creator_uuid": owner_uuid,
+        "created_at": now_str,
+        "updated_at": now_str,
+        "modifier_uuid": owner_uuid,
+        "content": description,
+        "archive": False,
+        "cbb_project": 0,
+        "thumb": "",
+        "ticket": 1,
+        "g_ticket": 1,
+        "boards": [],
+        "block_symbol_attrs_groups": {},
+        "default_sheet": "",
+        "branch_uuid": "",
+        "pcb_count": 1,
+        "format": "folder",
+        "profile": {
+            "boards": {
+                board_uuid: {"uuid": board_uuid, "title": "Board1", "zIndex": 1}
+            },
+            "schematics": {},
+            "sheets": {},
+            "pcbs": {
+                pcb_uuid: {
+                    "uuid": pcb_uuid,
+                    "title": pcb_title,
+                    "board": board_uuid,
+                    "parent_uuid": "",
+                    "source": "",
+                    "version": str(now_ms),
+                    "updateTime": now_ms,
+                }
+            },
+            "panels": {},
+            "blockSymbols": {},
+            "owner": {"uuid": owner_uuid},
+            "simSchematics": {},
+            "simulations": {},
+        },
+        "config": {},
+    }
+
+
 def _resolve_openable_project(project_path: Path, tmp_dir: Path) -> Tuple[Path, Optional[str]]:
-    """将输入路径解析为 `lceda-pro open --path` 可直接打开的工程路径（支持 .eprj3/.eprj2/.eprj 及 .epro2 临时解包）。"""
+    """将输入路径解析为 `lceda-pro open --path` 可直接打开的工程路径（支持 .eprj3/.eprj2/.eprj 及 .epro2 自动封装 .eprj3）。"""
     target = Path(project_path).resolve()
     if not target.exists():
         raise FileNotFoundError(f"找不到工程路径: {target}")
@@ -120,37 +196,75 @@ def _resolve_openable_project(project_path: Path, tmp_dir: Path) -> Tuple[Path, 
         eprj3_files = sorted(unpacked.rglob("*.eprj3"))
         if eprj3_files:
             return eprj3_files[0], "已自动将 .epro2 归档解包为临时 .eprj3 目录供原生 CLI 校验"
-        # 若 .epro2 归档内未含 .eprj3 索引，检查 project.json 并生成最小索引或返回原路径
-        proj_json = unpacked / "project.json"
-        if proj_json.is_file():
+
+        # 嘉立创 .epro2 常见内部结构为 project2.json + <PCB>.epru，将其规范封装为官方 folder 型 .eprj3
+        pcb_files = sorted(
+            p for p in unpacked.rglob("*")
+            if p.is_file() and p.suffix.lower() in (".epcb2", ".epru")
+        )
+        if pcb_files:
+            src_pcb = pcb_files[0]
+            pcb_title = src_pcb.stem
+            pcb_text = src_pcb.read_text(encoding="utf-8", errors="ignore")
+            pcb_uuid = _extract_pcb_doc_uuid(pcb_text, "4389c0f1fef5427d")
+            board_uuid = "e191c8e0cc9e3503"
+            pcb_dir = unpacked / "pcb"
+            pcb_dir.mkdir(exist_ok=True)
+            dst_pcb = pcb_dir / f"{pcb_title}.epcb2"
+            if src_pcb.resolve() != dst_pcb.resolve():
+                dst_pcb.write_text(pcb_text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
             idx_path = unpacked / f"{target.stem}.eprj3"
-            idx_path.write_text(proj_json.read_text(encoding="utf-8", errors="ignore"), encoding="utf-8")
-            return idx_path, "已基于 .epro2 内 project.json 构造临时 .eprj3 索引"
+            idx_obj = build_official_eprj3_index(target.stem, pcb_title, pcb_uuid, board_uuid)
+            idx_path.write_text(json.dumps(idx_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            return idx_path, "已将 .epro2 归档自动封装为标准 V4.1 .eprj3 文件夹工程供原生 CLI 校验"
         return target, "尝试直接将归档路径交由 lceda-pro 打开"
 
     raise ValueError(f"原生 DRC 门禁需要 .eprj3 / .eprj2 / .eprj / .epro2 工程路径，收到: {target}")
 
 
-def _build_drc_invoke_js(strict: bool, pcb_name: Optional[str] = None, settle_ms: int = 2000) -> str:
-    """构造在嘉立创 EDA 专业版编辑器上下文中运行的原生 PCB DRC 检查脚本。"""
+def _build_drc_invoke_js(strict: bool, pcb_name: Optional[str] = None, settle_ms: int = 2500) -> str:
+    """构造在嘉立创 EDA 专业版编辑器上下文中运行的原生 PCB DRC 检查脚本（含无头工程水合等待与画布就绪检测）。"""
     strict_js = "true" if strict else "false"
     pcb_filter = json.dumps(pcb_name or "", ensure_ascii=False)
     return (
         f"const targetPcb = {pcb_filter};"
-        "const boards = await eda.dmt_Board.getAllBoardsInfo();"
-        "let openedPcb = null;"
-        "if (Array.isArray(boards) && boards.length > 0) {"
-        "  let chosen = boards[0];"
-        "  if (targetPcb) {"
-        "    const hit = boards.find((b) => b && b.pcb && (b.pcb.name === targetPcb || (b.pcb.name + '.epcb2') === targetPcb));"
-        "    if (hit) chosen = hit;"
-        "  }"
-        "  if (chosen && chosen.pcb && chosen.pcb.uuid) {"
-        "    openedPcb = chosen.pcb.name || chosen.pcb.uuid;"
-        "    await eda.dmt_EditorControl.openDocument(chosen.pcb.uuid);"
-        f"    await new Promise((r) => setTimeout(r, {int(settle_ms)}));"
-        "  }"
+        "let proj = null, pcbs = [], boards = [];"
+        "for (let i = 0; i < 20; i++) {"
+        "  proj = await eda.dmt_Project.getCurrentProjectInfo();"
+        "  pcbs = (await eda.dmt_Pcb.getAllPcbsInfo()) || [];"
+        "  boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];"
+        "  if (pcbs.length > 0 || boards.length > 0 || (proj && Array.isArray(proj.data) && proj.data.length > 0)) break;"
+        "  await new Promise((r) => setTimeout(r, 1000));"
         "}"
+        "let chosenUuid = null, openedPcb = null;"
+        "if (pcbs.length > 0) {"
+        "  let c = pcbs[0];"
+        "  if (targetPcb) {"
+        "    const h = pcbs.find((x) => x && (x.name === targetPcb || (x.name + '.epcb2') === targetPcb));"
+        "    if (h) c = h;"
+        "  }"
+        "  chosenUuid = c && c.uuid;"
+        "  openedPcb = (c && c.name) || chosenUuid;"
+        "} else if (boards.length > 0) {"
+        "  let b = boards[0];"
+        "  if (targetPcb) {"
+        "    const h = boards.find((x) => x && x.pcb && (x.pcb.name === targetPcb || (x.pcb.name + '.epcb2') === targetPcb));"
+        "    if (h) b = h;"
+        "  }"
+        "  chosenUuid = b && b.pcb && b.pcb.uuid;"
+        "  openedPcb = (b && b.pcb && b.pcb.name) || chosenUuid;"
+        "} else if (proj && Array.isArray(proj.data) && proj.data[0] && proj.data[0].pcb) {"
+        "  chosenUuid = proj.data[0].pcb.uuid;"
+        "  openedPcb = proj.data[0].pcb.name || chosenUuid;"
+        "}"
+        "if (!chosenUuid) {"
+        "  return { openedPcb: null, strict: " + strict_js + ", passed: false, violationCount: 0, violations: [], netCount: 0, noPcbLoaded: true };"
+        "}"
+        "const docTab = await eda.dmt_EditorControl.openDocument(chosenUuid);"
+        "if (eda.dmt_EditorControl.waitForDocumentReady) {"
+        "  try { await eda.dmt_EditorControl.waitForDocumentReady(docTab || chosenUuid); } catch (_) {}"
+        "}"
+        f"await new Promise((r) => setTimeout(r, {int(settle_ms)}));"
         f"const passed = await eda.pcb_Drc.check({strict_js}, false, false);"
         f"const verbose = passed ? [] : await eda.pcb_Drc.check({strict_js}, false, true);"
         "const nets = await eda.pcb_Net.getAllNetsName();"
@@ -161,7 +275,8 @@ def _build_drc_invoke_js(strict: bool, pcb_name: Optional[str] = None, settle_ms
         "  passed: Boolean(passed),"
         "  violationCount: violations.length,"
         "  violations: violations.slice(0, 50),"
-        "  netCount: Array.isArray(nets) ? nets.length : 0"
+        "  netCount: Array.isArray(nets) ? nets.length : 0,"
+        "  noPcbLoaded: false"
         "};"
     )
 
@@ -241,7 +356,7 @@ def run_native_drc(
     session_id: Optional[str] = None
     notes: List[str] = []
 
-    with tempfile.TemporaryDirectory(prefix="lceda_bringup_drc_") as td:
+    with tempfile.TemporaryDirectory(prefix="lceda_bringup_drc_", ignore_cleanup_errors=True) as td:
         try:
             open_target, prep_note = _resolve_openable_project(Path(project_path), Path(td))
             if prep_note:
@@ -334,6 +449,18 @@ def run_native_drc(
                 }
 
             drc_val = inv_json.get("value") if isinstance(inv_json.get("value"), dict) else {}
+            if drc_val.get("noPcbLoaded"):
+                return {
+                    "status": "no_pcb_loaded",
+                    "passed": False,
+                    "exit_code": 3,
+                    "strict": strict,
+                    "binary": str(binary),
+                    "project_path": str(project_path),
+                    "notes": notes,
+                    "message": "Fail-Closed 阻断：工程中未加载到可校验的 PCB 文档（请确认 .eprj3 索引结构有效）",
+                    "elapsed_sec": round(time.monotonic() - t0, 3),
+                }
             drc_passed = drc_val.get("passed") is True and int(drc_val.get("violationCount", 0)) == 0
             return {
                 "status": "passed" if drc_passed else "failed_drc",
@@ -366,7 +493,7 @@ def run_native_drc(
             if session_id:
                 try:
                     executor(
-                        [str(binary), "session", "close", "--session", session_id, "--destroy"],
+                        [str(binary), "session", "close", "--session", session_id, "--destroy", "true"],
                         15,
                     )
                 except Exception:

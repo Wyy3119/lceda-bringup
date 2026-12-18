@@ -100,9 +100,17 @@ class TestM3DrcDftAndMcp(unittest.TestCase):
             self.assertEqual(rv["parse_errors"], 0)
             self.assertTrue(rv["zero_offset_verified"])
             self.assertLessEqual(rv["max_coordinate_error_mm"], 0.005)
-            # 确认 .epcb2 严格为 LF 行尾（无 CRLF）
+            # 确认 .epcb2 严格为 LF 行尾（无 CRLF）且符合 V4.1.78 官方字段规范
             epcb_bytes = Path(res["epcb2_path"]).read_bytes()
             self.assertNotIn(b"\r\n", epcb_bytes)
+            epcb_text = epcb_bytes.decode("utf-8")
+            self.assertIn('"holeType":"ROUND"', epcb_text)
+            self.assertIn('"padType":"ELLIPSE"', epcb_text)
+            eprj_obj = json.loads(Path(res["eprj3_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(eprj_obj.get("format"), "folder")
+            self.assertEqual(len(eprj_obj["profile"]["pcbs"]), 1)
+            pcb_uuid = next(iter(eprj_obj["profile"]["pcbs"].keys()))
+            self.assertIn(f'"uuid":"{pcb_uuid}"', epcb_text)
             self.assertTrue(Path(res["pinmap_csv_path"]).is_file())
             self.assertTrue(Path(res["test_plan_md_path"]).is_file())
 
