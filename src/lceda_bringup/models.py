@@ -10,12 +10,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 @dataclass
 class DeviceSpec:
-    """器件库元数据（从 DEVICE 文档块提取的型号与分类标签）。"""
+    """器件库元数据（从 DEVICE 文档块提取的型号、封装 UUID 与分类标签）。"""
 
     uuid: str
     title: str = ""
     tags: List[str] = field(default_factory=list)
     description: str = ""
+    footprint_uuid: str = ""
+    manufacturer_part: str = ""
+    value: str = ""
 
 
 @dataclass

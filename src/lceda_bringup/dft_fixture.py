@@ -97,6 +97,11 @@ def _collect_critical_nets(project: BoardProject, audit: Dict[str, Any]) -> List
         if re.search(r"(^|[_-])(BOOT\d*|NRST|RESET|SWDIO|SWCLK)\d*$", n, re.IGNORECASE):
             _add(n, "mcu_debug")
 
+    # 纯无源排线/转接板（未按电源或标准通信总线命名）时，自动回退纳入所有活跃导通网络（最多 32 条）
+    if not ordered:
+        for n in sorted(project.all_nets())[:32]:
+            _add(n, "signal")
+
     return ordered
 
 

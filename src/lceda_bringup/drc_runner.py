@@ -461,7 +461,17 @@ def run_native_drc(
                     "message": "Fail-Closed 阻断：工程中未加载到可校验的 PCB 文档（请确认 .eprj3 索引结构有效）",
                     "elapsed_sec": round(time.monotonic() - t0, 3),
                 }
-            drc_passed = drc_val.get("passed") is True and int(drc_val.get("violationCount", 0)) == 0
+            violations_raw = drc_val.get("violations", [])
+            if isinstance(violations_raw, list) and violations_raw and all(isinstance(v, dict) and "count" in v for v in violations_raw):
+                total_violations = sum(int(v.get("count", 0) or 0) for v in violations_raw)
+                violation_summaries = [
+                    f"{v.get('name', 'DRC')} ({int(v.get('count', 0) or 0)})"
+                    for v in violations_raw
+                ]
+            else:
+                total_violations = int(drc_val.get("violationCount", 0))
+                violation_summaries = [str(v)[:160] for v in (violations_raw if isinstance(violations_raw, list) else [])[:10]]
+            drc_passed = drc_val.get("passed") is True and total_violations == 0
             return {
                 "status": "passed" if drc_passed else "failed_drc",
                 "passed": drc_passed,
@@ -471,8 +481,9 @@ def run_native_drc(
                 "project_path": str(project_path),
                 "opened_pcb": drc_val.get("openedPcb"),
                 "net_count": drc_val.get("netCount", 0),
-                "violation_count": int(drc_val.get("violationCount", 0)),
-                "violations": drc_val.get("violations", []),
+                "violation_count": total_violations,
+                "violation_summaries": violation_summaries,
+                "violations": violations_raw,
                 "notes": notes,
                 "elapsed_sec": round(time.monotonic() - t0, 3),
             }

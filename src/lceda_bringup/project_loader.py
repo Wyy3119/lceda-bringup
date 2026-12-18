@@ -242,7 +242,8 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
     if cur_head is not None:
         docs.append((cur_head, cur_recs))
 
-    # 1. 提取 DEVICE 元数据与 FOOTPRINT 局部焊盘定义
+    # 1. 提取 DEVICE 元数据（同时按 uuid 与 title 建索引，支持 Component → Device → Footprint 二级解析）与 FOOTPRINT 局部焊盘定义
+    devices_by_uuid: Dict[str, DeviceSpec] = {}
     devices_by_title: Dict[str, DeviceSpec] = {}
     footprints: Dict[str, Dict[str, Any]] = {}
     pcb_recs: Dict[Tuple[str, str], Any] = {}
@@ -252,14 +253,24 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
         active = {k: v[1] for k, v in recs.items() if v[1] not in (None, "")}
         if dtype == "DEVICE":
             meta = active.get(("META", "META"))
-            if isinstance(meta, dict) and meta.get("title"):
-                title = str(meta["title"]).strip()
-                devices_by_title[title] = DeviceSpec(
-                    uuid=str(head.get("uuid", "")),
+            dev_uuid = str(head.get("uuid", "")).strip()
+            if isinstance(meta, dict):
+                meta_attrs = meta.get("attributes") if isinstance(meta.get("attributes"), dict) else {}
+                title = str(meta.get("title", "")).strip()
+                desc = str(meta.get("description") or meta_attrs.get("Description") or "").strip()
+                spec = DeviceSpec(
+                    uuid=dev_uuid,
                     title=title,
                     tags=[str(x) for x in meta.get("tags", []) if x],
-                    description=str(meta.get("description", "")),
+                    description=desc,
+                    footprint_uuid=str(meta_attrs.get("Footprint", "") or "").strip(),
+                    manufacturer_part=str(meta_attrs.get("Manufacturer Part", "") or "").strip(),
+                    value=str(meta_attrs.get("Value", "") or "").strip(),
                 )
+                if dev_uuid:
+                    devices_by_uuid[dev_uuid] = spec
+                if title:
+                    devices_by_title[title] = spec
         elif dtype == "FOOTPRINT":
             fp_uuid = str(head.get("uuid", ""))
             meta = active.get(("META", "META"))
@@ -380,30 +391,48 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
             or str(c.get("designator", "") or cid[:8])
         ).strip()
 
-        # 解析器件型号（支持 attrs.DeviceName JSON 字符串与 Name 字段）
+        # 解析器件型号与 Device UUID（支持 attrs.DeviceName JSON 字符串、ATTR.Device 与 Name 字段）
         part_number = ""
+        dev_uuid_from_name = ""
         raw_dev = inline_attrs.get("DeviceName") or attrs.get("DeviceName") or ""
         if isinstance(raw_dev, str) and raw_dev.strip().startswith("{"):
             try:
-                part_number = str(json.loads(raw_dev).get("name", "")).strip()
+                dev_json = json.loads(raw_dev)
+                part_number = str(dev_json.get("name", "")).strip()
+                dev_uuid_from_name = str(dev_json.get("uuid", "")).strip()
             except json.JSONDecodeError:
                 part_number = ""
         elif isinstance(raw_dev, str):
             part_number = raw_dev.strip()
+
+        dev_uuid = (attrs.get("Device") or str(inline_attrs.get("Device", "") or "") or dev_uuid_from_name).strip()
+        dev_spec = devices_by_uuid.get(dev_uuid) or devices_by_title.get(part_number)
+
+        if not part_number and dev_spec:
+            part_number = dev_spec.manufacturer_part or dev_spec.title
 
         raw_name = attrs.get("Name", "") or str(inline_attrs.get("Name", "") or "")
         value = "" if raw_name.startswith("={") else raw_name.strip()
         if not value:
             val_attr = attrs.get("Value", "") or str(inline_attrs.get("Value", "") or "")
             value = "" if val_attr.startswith("={") else val_attr.strip()
+        if not value and dev_spec and dev_spec.value:
+            value = dev_spec.value
 
-        dev_spec = devices_by_title.get(part_number)
         tags = list(dev_spec.tags) if dev_spec else []
-        fp_uuid = attrs.get("Footprint") or str(inline_attrs.get("Footprint", "") or c.get("footprint", "") or "")
+        if dev_spec and dev_spec.description:
+            tags_for_role = tags + [dev_spec.description]
+        else:
+            tags_for_role = tags
+        fp_uuid = (
+            attrs.get("Footprint")
+            or str(inline_attrs.get("Footprint", "") or c.get("footprint", "") or "")
+            or (dev_spec.footprint_uuid if dev_spec else "")
+        ).strip()
         fp_entry = footprints.get(fp_uuid, {})
         fp_title = str(fp_entry.get("title", ""))
 
-        role = classify_component_role(designator, part_number or value, fp_title, tags)
+        role = classify_component_role(designator, part_number or value, fp_title, tags_for_role)
         ohm = decode_resistance_ohm(value) or decode_resistance_ohm(part_number) if role == "resistor" else None
 
         cx_mil = float(c.get("x", 0.0))
