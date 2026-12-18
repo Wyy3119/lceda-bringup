@@ -47,8 +47,9 @@ lceda-bringup/
 │   └── 03_industrial_can_rs485/
 ├── scripts/
 │   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
-│   └── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
-├── tests/                  # 自动化单元测试（20/20 unittest）
+│   ├── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
+│   └── benchmark_models.py    # 多模型厂商（Gemini/GLM/Qwen/DeepSeek）同任务兼容评测脚本
+├── tests/                  # 自动化单元测试（21/21 unittest）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
 ```

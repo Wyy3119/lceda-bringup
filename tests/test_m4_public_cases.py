@@ -158,6 +158,31 @@ class TestM4PublicCasesAndBlindRegressions(unittest.TestCase):
             self.assertEqual(res["violation_count"], 5)
             self.assertEqual(res["violation_summaries"], ["Clearance (3)", "Netlist Error (2)"])
 
+    def test_multi_vendor_benchmark_script_gemini_zhipu_qwen_deepseek(self):
+        """验证一键多模型评测脚本可对 Gemini/智谱/通义千问/DeepSeek 同任务生成 Markdown 对比表且零密钥泄露。"""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_models  # type: ignore
+
+        eprj = ROOT / "cases" / "02_esp32_typec_pitfalls" / "esp32_typec_pitfalls.eprj3"
+
+        def mock_post(url, headers, payload, timeout):
+            if "generativelanguage" in url:
+                return {"candidates": [{"content": {"parts": [{"text": "断电查 J1 与 R1，R1 共用 CC1/CC2 下拉导致无 5V。"}]}}]}
+            return {"choices": [{"message": {"content": "优先核查 R1(5.1kΩ) 与 J1 Type-C 引脚及 U2 供电。"}}]}
+
+        report = benchmark_models.run_benchmark(
+            eprj,
+            "USB 无法识别",
+            ["gemini", "zhipu", "qwen", "deepseek"],
+            http_post=mock_post,
+        )
+        self.assertEqual(report["passed_providers"], ["gemini", "zhipu", "qwen", "deepseek"])
+        self.assertIn("Google (Gemini)", report["markdown"])
+        self.assertIn("智谱 AI (GLM)", report["markdown"])
+        self.assertIn("阿里通义千问 (Qwen)", report["markdown"])
+        self.assertIn("DeepSeek", report["markdown"])
+        self.assertNotIn("mock-key", report["markdown"])
+
 
 if __name__ == "__main__":
     unittest.main()
