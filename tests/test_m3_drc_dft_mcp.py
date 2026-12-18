@@ -182,17 +182,35 @@ class TestM3DrcDftAndMcp(unittest.TestCase):
         proj = _build_rich_board()
         tr = trace_fault(proj, "3V3 短路")
 
-        # Mock Gemini 响应
+        # Mock Gemini 响应（验证 generativelanguage.googleapis.com 默认端点与自定义 base_url 覆盖）
+        seen_urls = []
+
+        def _fake_gem_post(u, h, p, t):
+            seen_urls.append(u)
+            return {"candidates": [{"content": {"parts": [{"text": "断电测 TP1 对地短路，优先查 C1 和 D1。"}]}}]}
+
         res_gem = explain_fault_with_llm(
             tr,
             proj.summary(),
             provider="gemini",
-            api_key="test-key",
-            http_post=lambda u, h, p, t: {"candidates": [{"content": {"parts": [{"text": "断电测 TP1 对地短路，优先查 C1 和 D1。"}]}}]},
+            api_key="AQ.test-key",
+            http_post=_fake_gem_post,
         )
         self.assertTrue(res_gem["ok"])
+        self.assertIn("generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite", seen_urls[-1])
         self.assertIn("C1", res_gem["grounded_designators_hit"])
         self.assertIn("D1", res_gem["grounded_designators_hit"])
+
+        res_custom = explain_fault_with_llm(
+            tr,
+            proj.summary(),
+            provider="gemini",
+            api_key="AQ.test-key",
+            base_url="https://aiplatform.googleapis.com/v1/publishers/google",
+            http_post=_fake_gem_post,
+        )
+        self.assertTrue(res_custom["ok"])
+        self.assertIn("aiplatform.googleapis.com/v1/publishers/google/models/", seen_urls[-1])
 
         # Mock 智谱 GLM / 通义千问 OpenAI 兼容响应
         res_zhipu = explain_fault_with_llm(

@@ -20,7 +20,7 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
     "gemini": {
         "protocol": "gemini",
         "display_name": "Google (Gemini)",
-        "default_model": "gemini-2.5-flash",
+        "default_model": "gemini-3.5-flash-lite",
         "env_keys": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
     },
@@ -133,50 +133,78 @@ def explain_fault_with_llm(
         }
 
     sys_prompt, user_prompt = build_fault_explain_prompt(trace_result, project_summary)
-    endpoint_base = (base_url or os.environ.get("OPENAI_BASE_URL") or preset["base_url"]).rstrip("/")
+    if base_url:
+        endpoint_base = base_url.rstrip("/")
+    elif prov == "openai" and os.environ.get("OPENAI_BASE_URL"):
+        endpoint_base = os.environ["OPENAI_BASE_URL"].rstrip("/")
+    elif prov == "gemini" and os.environ.get("GEMINI_BASE_URL"):
+        endpoint_base = os.environ["GEMINI_BASE_URL"].rstrip("/")
+    else:
+        endpoint_base = preset["base_url"].rstrip("/")
 
     t0 = time.monotonic()
-    try:
-        if preset["protocol"] == "gemini":
-            url = f"{endpoint_base}/models/{chosen_model}:generateContent"
-            headers = {"Content-Type": "application/json", "x-goog-api-key": resolved_key}
-            payload = {
-                "systemInstruction": {"parts": [{"text": sys_prompt}]},
-                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
-            }
-            resp = http_post(url, headers, payload, timeout_sec)
-            cands = resp.get("candidates") or []
-            parts = (cands[0].get("content", {}).get("parts") or []) if cands else []
-            text = "\n".join(str(p.get("text", "")) for p in parts if p.get("text")).strip()
-        else:
-            url = f"{endpoint_base}/chat/completions"
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {resolved_key}",
-            }
-            payload = {
+    text = ""
+    max_attempts = 3
+    for attempt in range(max_attempts):
+        try:
+            if preset["protocol"] == "gemini":
+                url = f"{endpoint_base}/models/{chosen_model}:generateContent"
+                headers = {"Content-Type": "application/json", "x-goog-api-key": resolved_key}
+                payload = {
+                    "systemInstruction": {"parts": [{"text": sys_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
+                }
+                resp = http_post(url, headers, payload, timeout_sec)
+                cands = resp.get("candidates") or []
+                parts = (cands[0].get("content", {}).get("parts") or []) if cands else []
+                text = "\n".join(str(p.get("text", "")) for p in parts if p.get("text")).strip()
+            else:
+                url = f"{endpoint_base}/chat/completions"
+                headers = {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {resolved_key}",
+                }
+                payload = {
+                    "model": chosen_model,
+                    "temperature": 0.2,
+                    "max_tokens": 600,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                resp = http_post(url, headers, payload, timeout_sec)
+                choices = resp.get("choices") or []
+                text = str(choices[0].get("message", {}).get("content", "")).strip() if choices else ""
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace").strip().replace("\n", " ")[:220]
+            except Exception:
+                detail = ""
+            msg = f"{exc}" + (f" | {detail}" if detail else "")
+            return {
+                "ok": False,
+                "provider": prov,
+                "display_name": preset["display_name"],
                 "model": chosen_model,
-                "temperature": 0.2,
-                "max_tokens": 600,
-                "messages": [
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
+                "elapsed_sec": round(time.monotonic() - t0, 3),
+                "error": f"调用 {preset['display_name']} 接口失败: {msg}",
             }
-            resp = http_post(url, headers, payload, timeout_sec)
-            choices = resp.get("choices") or []
-            text = str(choices[0].get("message", {}).get("content", "")).strip() if choices else ""
-
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        return {
-            "ok": False,
-            "provider": prov,
-            "display_name": preset["display_name"],
-            "model": chosen_model,
-            "elapsed_sec": round(time.monotonic() - t0, 3),
-            "error": f"调用 {preset['display_name']} 接口失败: {exc}",
-        }
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            return {
+                "ok": False,
+                "provider": prov,
+                "display_name": preset["display_name"],
+                "model": chosen_model,
+                "elapsed_sec": round(time.monotonic() - t0, 3),
+                "error": f"调用 {preset['display_name']} 接口失败: {exc}",
+            }
 
     elapsed = round(time.monotonic() - t0, 3)
     expected_des = [s["designator"] for s in trace_result.get("ranked_suspects", [])[:5]]

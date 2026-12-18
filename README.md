@@ -65,7 +65,7 @@ lceda-bringup/
 git clone https://github.com/Wyy3119/lceda-bringup.git
 cd lceda-bringup
 
-# 2. 运行全部单元测试（20/20 通过）
+# 2. 运行全部单元测试（21/21 通过）
 python -m unittest discover -s tests -v
 
 # 2.5 一键批跑仓库内置 3 套公开 .eprj3 案例（产出工单/反查报告/2D 看板/1:1 针床 .eprj3）
@@ -113,6 +113,19 @@ PYTHONPATH=src python -m lceda_bringup mcp
 
 ---
 
+## 多模型厂商同任务兼容性实测（4/4 全通过）
+
+在公开缺陷板 [`cases/02_esp32_typec_pitfalls`](cases/02_esp32_typec_pitfalls) 上执行同一排障任务（`USB 无法识别`，基准嫌疑位号 `R1, J1, U1, U2`），一键运行 `PYTHONPATH=src python scripts/benchmark_models.py` 实测结果如下（详情见 [ACCEPTANCE.md](ACCEPTANCE.md)）：
+
+| 模型厂商 | 实测模型 | 状态 | 耗时 (s) | 真实位号命中 |
+|---|---|---|---:|---|
+| Google (Gemini) | `gemini-3.5-flash-lite` | ✅ 通过 | `8.52` | **`4/4`**（零幻觉） |
+| 智谱 AI (GLM) | `glm-4-flash` | ✅ 通过 | `7.36` | **`4/4`**（零幻觉） |
+| 阿里通义千问 (Qwen) | `qwen-plus` | ✅ 通过 | `13.78` | **`4/4`**（零幻觉） |
+| DeepSeek | `deepseek-chat` | ✅ 通过 | **`2.06`** | **`4/4`**（零幻觉） |
+
+---
+
 ## 迭代路线图与验收状态
 
 详细量化指标与实时验收进度见 [ACCEPTANCE.md](ACCEPTANCE.md)：
@@ -120,7 +133,7 @@ PYTHONPATH=src python -m lceda_bringup mcp
 - **M1（✅ 已完成）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
 - **M2（✅ 已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`；
 - **M3（✅ 已完成并经真机实测）**：`lceda-pro` CLI 原生严格 DRC 门禁（`drc_runner.py`）+ DFT 物理间隙求解与 1:1 Pogo-Pin 针床 `.eprj3` 生成器（`dft_fixture.py`）+ 标准 Stdio MCP Server（`mcp_server.py`）+ 多厂商模型适配（`llm_client.py`）；
-- **M4（🟡 核心案例已落盘，待录演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固（20/20 单测通过）；下一步补充多模型实测记录与 75 秒操作演示视频。
+- **M4（🟡 案例与 4 厂商实测已完成，待录演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固与 **Google Gemini / 智谱 GLM / 阿里通义千问 / DeepSeek 4 厂商同任务全绿实测**（21/21 单测通过）；下一步补录 60~90 秒操作演示视频完成终验。
 
 ---
 
