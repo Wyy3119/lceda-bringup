@@ -13,7 +13,11 @@ from . import __version__
 from .board_viewer import render_board_viewer_html
 from .bringup_plan import generate_bringup_plan, render_plan_markdown
 from .circuit_audit import discover_power_tree, run_circuit_audit
+from .dft_fixture import analyze_dft_accessibility, generate_pogo_fixture_eprj3
+from .drc_runner import probe_lceda_cli, run_combined_gate, run_native_drc
 from .fault_tracer import render_trace_markdown, trace_fault
+from .llm_client import PROVIDER_PRESETS, explain_fault_with_llm
+from .mcp_server import serve_stdio
 from .project_loader import load_project
 
 
@@ -40,11 +44,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         ("plan", "生成 3 阶段上电防冒烟点测工单（Markdown / JSON）"),
         ("trace", "输入故障现象或网络/位号，沿网表反向追踪嫌疑器件与排查链路"),
         ("view", "生成零依赖 2D 交互式 PCB 上电点测与故障高亮网页看板（HTML）"),
+        ("dft", "评估高密度板可测性（DFT）：计算物理探针间隙、底层针床可达性与量化评分"),
+        ("fixture", "按待测板 1:1 测试点坐标自动生成 Pogo-Pin 针床测试底板 .eprj3 工程"),
+        ("drc", "调用本机 lceda-pro CLI 执行原生无头严格 DRC 门禁（Fail-Closed）"),
+        ("gate", "一键联合门禁：串联电路语义防呆体检 + 嘉立创原生严格 DRC"),
+        ("explain", "先执行本地确定性故障溯源，再可选调用多厂商大模型生成实操解读"),
     ):
         sp = sub.add_parser(cmd_name, help=help_text)
         sp.add_argument("project", type=Path, help="输入 .eprj3 目录/文件、.epcb2/.epru 或 .epro2 路径")
         sp.add_argument("--pcb", default=None, help="当工程包含多个 PCB 时指定目标文件名")
-        sp.add_argument("--output", "-o", type=Path, default=None, help="可选输出文件路径")
+        sp.add_argument("--output", "-o", type=Path, default=None, help="可选输出文件/目录路径")
         if cmd_name == "plan":
             sp.add_argument("--format", choices=("md", "json"), default="md", help="工单输出格式（默认 md）")
         elif cmd_name == "trace":
@@ -54,8 +63,58 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif cmd_name == "view":
             sp.add_argument("--symptom", default=None, help="可选预加载故障现象，打开网页时自动高亮对应排障链路")
             sp.add_argument("--open", action="store_true", help="生成 HTML 后自动调用系统默认浏览器打开")
+        elif cmd_name == "dft":
+            sp.add_argument("--min-clearance", type=float, default=0.65, help="安全探针最小异网边缘间隙阈值 mm（默认 0.65，兼容 2.54mm 排针）")
+        elif cmd_name == "fixture":
+            sp.add_argument("--name", default=None, help="测试底板工程名称（默认 <PCB名>_PogoFixture）")
+            sp.add_argument("--border", type=float, default=6.0, help="治具外框四周扩展边距 mm（默认 6.0）")
+            sp.add_argument("--min-pitch", type=float, default=1.9, help="探针最小防碰撞中心距 mm（默认 1.9）")
+        elif cmd_name in ("drc", "gate"):
+            sp.add_argument("--no-strict", action="store_true", help="关闭严格模式（默认启用严格 DRC）")
+            sp.add_argument("--lceda-bin", default=None, help="显式指定本机 lceda-pro 可执行文件路径")
+            sp.add_argument("--timeout", type=int, default=90, help="原生 CLI 超时秒数（默认 90）")
+        elif cmd_name == "explain":
+            sp.add_argument("symptom", help="故障描述或网络/位号")
+            sp.add_argument("--provider", choices=tuple(sorted(PROVIDER_PRESETS)), default="gemini", help="模型厂商（默认 gemini）")
+            sp.add_argument("--model", default=None, help="可选覆盖默认模型名")
+            sp.add_argument("--api-key", default=None, help="可选 API Key（推荐改用环境变量传入）")
+            sp.add_argument("--base-url", default=None, help="可选自定义 API Base URL")
+
+    sp_doc = sub.add_parser("doctor", help="探测本机嘉立创专业版 lceda-pro CLI 环境是否就绪")
+    sp_doc.add_argument("--lceda-bin", default=None, help="显式指定本机 lceda-pro 可执行文件路径")
+    sub.add_parser("mcp", help="启动标准 JSON-RPC 2.0 Stdio MCP Server（供 AI 宿主直接挂载）")
 
     args = parser.parse_args(argv)
+
+    if args.command == "doctor":
+        print(json.dumps(probe_lceda_cli(lceda_bin=args.lceda_bin), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "mcp":
+        return serve_stdio()
+
+    if args.command == "drc":
+        res = run_native_drc(
+            args.project,
+            strict=not args.no_strict,
+            pcb_name=args.pcb,
+            lceda_bin=args.lceda_bin,
+            timeout_sec=args.timeout,
+        )
+        _write_output(json.dumps(res, ensure_ascii=False, indent=2), args.output)
+        return int(res.get("exit_code", 3))
+
+    if args.command == "gate":
+        res = run_combined_gate(
+            args.project,
+            strict=not args.no_strict,
+            pcb_name=args.pcb,
+            lceda_bin=args.lceda_bin,
+            timeout_sec=args.timeout,
+        )
+        _write_output(json.dumps(res, ensure_ascii=False, indent=2), args.output)
+        return int(res.get("exit_code", 3))
+
     proj = load_project(args.project, pcb_name=args.pcb)
 
     if args.command == "inspect":
@@ -90,6 +149,37 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.open:
             webbrowser.open(out_path.resolve().as_uri())
         return 0
+
+    if args.command == "dft":
+        report = analyze_dft_accessibility(proj, min_clearance_mm=args.min_clearance)
+        _write_output(json.dumps(report, ensure_ascii=False, indent=2), args.output)
+        return 0
+
+    if args.command == "fixture":
+        out_dir = args.output or (Path.cwd() / "fixture_out")
+        res = generate_pogo_fixture_eprj3(
+            proj,
+            out_dir,
+            fixture_name=args.name,
+            border_mm=args.border,
+            min_pogo_pitch_mm=args.min_pitch,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["roundtrip_verification"]["zero_offset_verified"] else 2
+
+    if args.command == "explain":
+        tr = trace_fault(proj, args.symptom)
+        llm_res = explain_fault_with_llm(
+            tr,
+            proj.summary(),
+            provider=args.provider,
+            model=args.model,
+            api_key=args.api_key,
+            base_url=args.base_url,
+        )
+        out = {"trace": tr, "llm_explanation": llm_res}
+        _write_output(json.dumps(out, ensure_ascii=False, indent=2), args.output)
+        return 0 if llm_res.get("ok") else 2
 
     return 1
 

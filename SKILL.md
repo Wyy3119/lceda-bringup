@@ -33,6 +33,18 @@ PYTHONPATH=src python -m lceda_bringup trace <project_path> "3V3 短路" --forma
 
 # 5. 生成 2D 交互式点测与故障高亮网页看板（可选 --symptom 预高亮并 --open 打开浏览器）
 PYTHONPATH=src python -m lceda_bringup view <project_path> -o bringup_viewer.html --symptom "3V3 短路"
+
+# 6. DFT 可测性物理间隙评估与 1:1 Pogo-Pin 针床测试底板 .eprj3 生成
+PYTHONPATH=src python -m lceda_bringup dft <project_path>
+PYTHONPATH=src python -m lceda_bringup fixture <project_path> -o ./fixture_out
+
+# 7. 本机嘉立创专业版原生严格 DRC 门禁与联合门禁（Fail-Closed）
+PYTHONPATH=src python -m lceda_bringup doctor
+PYTHONPATH=src python -m lceda_bringup drc <project_path>
+PYTHONPATH=src python -m lceda_bringup gate <project_path>
+
+# 8. 作为标准 MCP Server 挂载至 AI 宿主（JSON-RPC 2.0 Stdio）
+PYTHONPATH=src python -m lceda_bringup mcp
 ```
 
 ## AI 助手回复硬性规范

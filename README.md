@@ -20,7 +20,8 @@
 - ⚡ **一键生成上电防冒烟 Bring-up 点测工单（`plan`）**：自动生成分阶段实测清单（Stage 0 外观与断电蜂鸣档测短路 → Stage 1 上电测电源轨电压 → Stage 2 时钟与外设接口核对），并自动推荐每条电源轨最易下表笔的物理焊盘与坐标；
 - 🧭 **故障现象反向链路追踪（`trace`）**：输入“3V3 短路”“3.3V 没电压”“I2C 无响应”“USB 无法识别”或任意位号/网名，沿电源树与网表自动反推上下游供电链路、推荐表笔坐标与按维修概率排序的嫌疑器件；
 - 🗺️ **交互式 2D 点测与排错网页看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词即可实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；
-- 🤖 **AI Skill + 原生 CLI 联动 + 标准 MCP Server（`SKILL.md` 已内置 / M3 推进 MCP 与 DRC 门禁）**：仓库自带 `SKILL.md` 可直接挂载到 AI 宿主，M3 将补齐 `lceda-pro` CLI 原生 DRC 门禁、标准 MCP Server 及多模型厂商实测验证记录。
+- 📐 **DFT 可测性间隙求解 & 1:1 针床底板 `.eprj3` 生成（`dft` / `fixture`）**：计算所有关键电源/通信测点的边缘铜隙与中心距，自动避开细脚与探针碰撞，1:1 生成零偏移 Pogo-Pin 测试架底板 `.eprj3` 工程与引脚映射表并执行回读闭环自检；
+- 🤖 **原生 CLI 门禁 + 标准 MCP Server + 多模型兼容（`doctor` / `drc` / `gate` / `mcp` / `explain`）**：直接联动本机嘉立创专业版 `lceda-pro` CLI 执行无头严格 DRC（Fail-Closed）；内置标准 Stdio MCP Server（7 工具）与 `SKILL.md`，支持 Google Gemini、智谱 GLM、阿里通义千问与 DeepSeek 统一接口实测。
 
 ---
 
@@ -34,8 +35,10 @@ lceda-bringup/
 │   ├── bringup_plan.py     # 分阶段上电防冒烟点测工单与最佳表笔焊盘推荐
 │   ├── fault_tracer.py     # 故障现象 → 电源树/网表嫌疑器件反向追踪引擎
 │   ├── board_viewer.py     # 零依赖交互式 2D PCB 点测与故障高亮网页生成器
-│   ├── drc_runner.py       # [M3] 嘉立创 lceda-pro CLI 原生无头 DRC 门禁封装
-│   ├── mcp_server.py       # [M3] 标准 MCP Server（无缝接入 AI Agent / 大模型）
+│   ├── dft_fixture.py      # DFT 物理间隙求解器 + 1:1 Pogo-Pin 测试底板 .eprj3 生成器
+│   ├── drc_runner.py       # 嘉立创 lceda-pro CLI 原生无头严格 DRC 门禁封装（Fail-Closed）
+│   ├── mcp_server.py       # 标准 JSON-RPC 2.0 Stdio MCP Server（7 工具）
+│   ├── llm_client.py       # 零依赖多模型厂商适配器（Gemini / GLM / Qwen / DeepSeek）
 │   └── cli.py              # 统一命令行入口 `lceda-bringup`
 ├── SKILL.md                # AI Coding Agent 即装即用技能定义文件
 ├── cases/                  # 可公开复现的 .eprj3 演示工程与验收基线（>= 3 例）
@@ -69,6 +72,17 @@ PYTHONPATH=src python -m lceda_bringup trace <path/to/project.eprj3> "3V3 短路
 
 # 6. 生成单文件离线 2D 交互式点测与故障高亮网页看板（加 --open 自动浏览器打开）
 PYTHONPATH=src python -m lceda_bringup view <path/to/project.eprj3> --symptom "3V3 短路" -o bringup_viewer.html --open
+
+# 7. DFT 可测性物理间隙评估与 1:1 Pogo-Pin 针床测试底板 .eprj3 生成
+PYTHONPATH=src python -m lceda_bringup dft <path/to/project.eprj3>
+PYTHONPATH=src python -m lceda_bringup fixture <path/to/project.eprj3> -o ./fixture_out
+
+# 8. 本机嘉立创专业版原生严格 DRC 门禁与联合门禁（Fail-Closed）
+PYTHONPATH=src python -m lceda_bringup doctor
+PYTHONPATH=src python -m lceda_bringup gate <path/to/project.eprj3>
+
+# 9. 作为标准 MCP Server 挂载至 AI 宿主（JSON-RPC 2.0 Stdio）
+PYTHONPATH=src python -m lceda_bringup mcp
 ```
 
 ---
@@ -78,9 +92,9 @@ PYTHONPATH=src python -m lceda_bringup view <path/to/project.eprj3> --symptom "3
 详细量化指标与实时验收进度见 [ACCEPTANCE.md](ACCEPTANCE.md)：
 
 - **M1（✅ 已完成）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
-- **M2（✅ 当前已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`（10/10 单测通过）；
-- **M3（下一步）**：`lceda-pro` CLI 原生严格 DRC 门禁联动 + 标准 MCP Server + DFT 表笔可测性间隙评估与可选 1:1 测试底板生成 + 多模型厂商同任务验证；
-- **M4**：3 套完全公开、可一键复现的典型 `.eprj3` 演示案例（STM32 传感器板 / ESP32 Type-C 底板 / 工业 CAN-RS485 控制板）+ 实机演示视频。
+- **M2（✅ 已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`；
+- **M3（✅ 当前已完成）**：`lceda-pro` CLI 原生严格 DRC 门禁（`drc_runner.py`）+ DFT 物理间隙求解与 1:1 Pogo-Pin 针床 `.eprj3` 生成器（`dft_fixture.py`）+ 标准 Stdio MCP Server（`mcp_server.py`）+ 多厂商模型适配（`llm_client.py`）（15/15 单测通过）；
+- **M4（下一步）**：3 套完全公开、可一键复现的典型 `.eprj3` 演示案例（STM32 传感器板 / ESP32 Type-C 底板 / 工业 CAN-RS485 控制板）+ 多厂商实测验证记录 + 实机演示视频。
 
 ---
 
