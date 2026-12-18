@@ -1,0 +1,380 @@
+"""电路防呆体检引擎：覆盖电源树、5 大通信接口、MCU 启动脚、非金属化孔与测试点覆盖率。"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .models import BoardProject, Component
+
+_GND_RE = re.compile(r"(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])", re.IGNORECASE)
+_POWER_RE = re.compile(
+    r"(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$",
+    re.IGNORECASE,
+)
+_I2C_RE = re.compile(r"(^|[_-])(I2C\d*_|IIC\d*_)?(SDA|SCL)\d*($|[_-])", re.IGNORECASE)
+_UART_RE = re.compile(r"(^|[_-])(UART\d*|USART\d*|DEBUG|TTL|RS232)?[_-]?(TXD?|RXD?)\d*($|[_-])", re.IGNORECASE)
+_SPI_RE = re.compile(r"(^|[_-])(SPI\d*|QSPI\d*|FLASH|LCD|SD)?[_-]?(MOSI|MISO|SCLK|SCK)\d*($|[_-])", re.IGNORECASE)
+_CAN_LOGIC_RE = re.compile(r"(^|[_-])(FD)?CAN\d*[_-]?(TXD?|RXD?)\d*($|[_-])", re.IGNORECASE)
+_USB_CC_RE = re.compile(r"(^|[_-])(USB|TYPEC|USBC)?[_-]?(CC[12])$", re.IGNORECASE)
+_BOOT_RE = re.compile(r"(^|[_-])(BOOT\d*|STRAPPING)\d*$", re.IGNORECASE)
+_RESET_RE = re.compile(r"(^|[_-])(NRST|RST|RESET|EN_RST)\d*$", re.IGNORECASE)
+
+
+_NON_POWER_PREFIX_RE = re.compile(r"^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|CTRL|PWM|LED|BTN|KEY)_", re.IGNORECASE)
+
+
+def is_gnd_net(net: str) -> bool:
+    return bool(net and _GND_RE.search(net))
+
+
+def is_power_net(net: str) -> bool:
+    if not net or is_gnd_net(net) or _NON_POWER_PREFIX_RE.search(net):
+        return False
+    return bool(_POWER_RE.search(net))
+
+
+def infer_nominal_voltage(net: str) -> Optional[float]:
+    """根据电源网络命名推断标称电压（V），用于生成上电测试预期范围。"""
+    u = net.upper()
+    if re.search(r"24V", u):
+        return 24.0
+    if re.search(r"12V", u):
+        return 12.0
+    if re.search(r"VBUS|5V|V5", u):
+        return 5.0
+    if re.search(r"VBAT", u):
+        return 3.7
+    if re.search(r"3V3|3\.3V|V3P3", u):
+        return 3.3
+    if re.search(r"2V8", u):
+        return 2.8
+    if re.search(r"2V5", u):
+        return 2.5
+    if re.search(r"1V8", u):
+        return 1.8
+    if re.search(r"1V2", u):
+        return 1.2
+    return None
+
+
+def discover_power_tree(project: BoardProject) -> Dict[str, Any]:
+    """自动识别所有电源轨、稳压/保护链路（如 VBUS → F1 → +5V → U4 AMS1117 → +3V3）及去耦电容数量。"""
+    all_nets = project.all_nets()
+    power_nets = sorted(n for n in all_nets if is_power_net(n))
+    gnd_nets = sorted(n for n in all_nets if is_gnd_net(n))
+    comp_map = project.component_by_designator()
+    comp_nets = project.component_nets()
+
+    rails: List[Dict[str, Any]] = []
+    for pnet in power_nets:
+        decoupling_caps: List[str] = []
+        connected_ics: List[str] = []
+        testpoints: List[str] = []
+        for des, nets in sorted(comp_nets.items()):
+            if pnet not in nets:
+                continue
+            comp = comp_map.get(des)
+            if not comp:
+                continue
+            if comp.role == "capacitor" and any(is_gnd_net(x) for x in nets):
+                decoupling_caps.append(des)
+            elif comp.role == "testpoint":
+                testpoints.append(des)
+            elif comp.role in ("ic", "regulator"):
+                connected_ics.append(comp.display_label())
+
+        probe = project.best_probe_pad(pnet)
+        rails.append({
+            "net": pnet,
+            "nominal_v": infer_nominal_voltage(pnet),
+            "decoupling_caps": decoupling_caps,
+            "connected_ics": connected_ics[:12],
+            "dedicated_testpoints": testpoints,
+            "recommended_probe_pad": probe.to_dict() if probe else None,
+        })
+
+    # 追踪跨接两条电源轨的稳压器 / 保险丝 / 磁珠链路
+    links: List[Dict[str, Any]] = []
+    for des, nets in sorted(comp_nets.items()):
+        comp = comp_map.get(des)
+        if not comp or comp.role not in ("regulator", "protection", "inductor"):
+            continue
+        touched_pwr = sorted(n for n in nets if is_power_net(n))
+        if len(touched_pwr) >= 2:
+            # 按推断电压从高到低排序作为上下游方向
+            ordered = sorted(
+                touched_pwr,
+                key=lambda x: (-(infer_nominal_voltage(x) or 0.0), 0 if "VBUS" in x.upper() or "VIN" in x.upper() else 1, x),
+            )
+            links.append({
+                "component": comp.display_label(),
+                "designator": des,
+                "role": comp.role,
+                "from_net": ordered[0],
+                "to_net": ordered[-1],
+                "all_power_nets": ordered,
+            })
+
+    return {
+        "gnd_nets": gnd_nets,
+        "power_rails": rails,
+        "power_links": links,
+    }
+
+
+def _find_diff_pairs(all_nets: Set[str]) -> List[Dict[str, str]]:
+    upper_map = {n.upper(): n for n in all_nets if n}
+    pairs: List[Dict[str, str]] = []
+    seen: Set[Tuple[str, str]] = set()
+
+    def _add(proto: str, p: str, n_cands: List[str]) -> None:
+        for cand in n_cands:
+            real_n = upper_map.get(cand.upper())
+            if real_n and real_n != p:
+                key = tuple(sorted((p, real_n)))
+                if key not in seen:
+                    seen.add(key)
+                    pairs.append({"protocol": proto, "net_p": p, "net_n": real_n})
+                return
+
+    for net in sorted(all_nets):
+        if _CAN_LOGIC_RE.search(net):
+            continue
+        m = re.match(r"^(.*USB.*?)D([_-]?)P(\d*)$", net, re.IGNORECASE)
+        if m:
+            _add("USB", net, [f"{m.group(1)}D{m.group(2)}M{m.group(3)}", f"{m.group(1)}D{m.group(2)}N{m.group(3)}"])
+            continue
+        m = re.match(r"^(.*USB.*?)D\+(\d*)$", net, re.IGNORECASE)
+        if m:
+            _add("USB", net, [f"{m.group(1)}D-{m.group(2)}"])
+            continue
+        m = re.match(r"^(.*CAN\d*[_-]?)H(\d*)$", net, re.IGNORECASE)
+        if m:
+            _add("CAN", net, [f"{m.group(1)}L{m.group(2)}"])
+            continue
+        m = re.match(r"^(.*(?:RS)?485\d*[_-]?)A(\d*)$", net, re.IGNORECASE)
+        if m:
+            _add("RS485", net, [f"{m.group(1)}B{m.group(2)}"])
+            continue
+    return pairs
+
+
+def run_circuit_audit(project: BoardProject) -> Dict[str, Any]:
+    """执行打样前与上电前电路防呆体检，返回结构化 findings 与评分摘要。"""
+    all_nets = project.all_nets()
+    comp_map = project.component_by_designator()
+    comp_nets = project.component_nets()
+    net_len = project.net_trace_length_mm()
+    net_vias = project.net_via_count()
+
+    power_tree = discover_power_tree(project)
+    findings: List[Dict[str, Any]] = []
+
+    resistors = {d: ns for d, ns in comp_nets.items() if comp_map.get(d) and comp_map[d].role == "resistor"}
+    capacitors = {d: ns for d, ns in comp_nets.items() if comp_map.get(d) and comp_map[d].role == "capacitor"}
+
+    # 1. MECH-01: 非金属化独立安装孔误绑电气网络（防止飞针表重复行或工艺冲突）
+    for pad in project.pads:
+        if pad.designator == "BOARD" and not pad.plated and pad.net:
+            findings.append({
+                "rule_id": "MECH-01",
+                "severity": "P1",
+                "category": "mechanical",
+                "net": pad.net,
+                "target": f"BOARD.{pad.pad_num} @ ({round(pad.x_mm, 2)}, {round(pad.y_mm, 2)})mm",
+                "message": f"非金属化安装孔 {pad.pad_num} 误绑定了电气网络 {pad.net}，建议清空其网络属性",
+                "advisory": False,
+            })
+
+    # 2. PWR-01: 电源轨去耦电容核查
+    for rail in power_tree["power_rails"]:
+        pnet = rail["net"]
+        if rail["connected_ics"] and not rail["decoupling_caps"]:
+            findings.append({
+                "rule_id": "PWR-01",
+                "severity": "P1",
+                "category": "power",
+                "net": pnet,
+                "target": ", ".join(rail["connected_ics"][:4]),
+                "message": f"电源轨 {pnet} 连接了有源器件但未检测到对地去耦电容，建议就近补加 100 nF 退耦电容",
+                "advisory": True,
+            })
+
+    # 3. IF-01: USB / CAN / RS485 差分对等长与过孔对称
+    diff_pairs = _find_diff_pairs(all_nets)
+    for pair in diff_pairs:
+        proto, np_n, nn_n = pair["protocol"], pair["net_p"], pair["net_n"]
+        lp, ln = round(net_len.get(np_n, 0.0), 3), round(net_len.get(nn_n, 0.0), 3)
+        vp, vn = net_vias.get(np_n, 0), net_vias.get(nn_n, 0)
+        skew = round(abs(lp - ln), 3)
+        limit = 2.0 if proto == "USB" else 5.0
+        if (lp > 0 or ln > 0) and (skew > limit or vp != vn):
+            reasons = []
+            if skew > limit:
+                reasons.append(f"等长偏差 {skew} mm > {limit} mm")
+            if vp != vn:
+                reasons.append(f"换层过孔不对称（{vp} vs {vn}）")
+            findings.append({
+                "rule_id": "IF-01",
+                "severity": "P1",
+                "category": "interface",
+                "net": f"{np_n}/{nn_n}",
+                "target": f"{proto} 差分对",
+                "message": f"{proto} 差分对 {np_n}/{nn_n}：" + "；".join(reasons),
+                "advisory": False,
+            })
+
+    # 4. IF-02: I2C（SDA/SCL）上拉电阻及真实解码阻值核验
+    i2c_nets = sorted(n for n in all_nets if _I2C_RE.search(n))
+    for net in i2c_nets:
+        pullups: List[Component] = []
+        for des, rnets in sorted(resistors.items()):
+            if net in rnets and any(is_power_net(x) for x in rnets if x != net):
+                pullups.append(comp_map[des])
+        if not pullups:
+            findings.append({
+                "rule_id": "IF-02",
+                "severity": "P1",
+                "category": "interface",
+                "net": net,
+                "target": net,
+                "message": f"I2C 网络 {net} 未检测到板载上拉电阻，请确认外接模块已自带上拉或补充 4.7 kΩ 上拉至 3.3 V",
+                "advisory": True,
+            })
+        else:
+            for r in pullups:
+                if r.ohm is not None and not (500.0 <= r.ohm <= 50_000.0):
+                    findings.append({
+                        "rule_id": "IF-02",
+                        "severity": "P1",
+                        "category": "interface",
+                        "net": net,
+                        "target": r.display_label(),
+                        "message": f"I2C 上拉电阻 {r.display_label()} 解析阻值 {r.ohm:.0f} Ω 偏离常规 1k~10kΩ 区间",
+                        "advisory": True,
+                    })
+
+    # 5. IF-03: CAN / RS485 差分总线 120 Ω 终端电阻核验（兼容分裂端接）
+    for pair in diff_pairs:
+        if pair["protocol"] not in ("CAN", "RS485"):
+            continue
+        proto, np_n, nn_n = pair["protocol"], pair["net_p"], pair["net_n"]
+        direct = [comp_map[d] for d, ns in resistors.items() if np_n in ns and nn_n in ns]
+        # 分裂端接检测：各经电阻连到中间网络，中间网络接电容到 GND
+        p_mids = {m for d, ns in resistors.items() if np_n in ns for m in ns if m != np_n and not is_gnd_net(m) and not is_power_net(m)}
+        n_mids = {m for d, ns in resistors.items() if nn_n in ns for m in ns if m != nn_n and not is_gnd_net(m) and not is_power_net(m)}
+        split_mids = [m for m in (p_mids & n_mids) if any(m in cns and any(is_gnd_net(g) for g in cns) for cns in capacitors.values())]
+        if not direct and not split_mids:
+            findings.append({
+                "rule_id": "IF-03",
+                "severity": "P1",
+                "category": "interface",
+                "net": f"{np_n}/{nn_n}",
+                "target": f"{proto} 总线",
+                "message": f"{proto} 总线 {np_n}/{nn_n} 未检测到 120 Ω 终端电阻（或分裂端接），若为总线末端请补加或预留焊盘",
+                "advisory": True,
+            })
+        for r in direct:
+            if r.ohm is not None and not (90.0 <= r.ohm <= 150.0):
+                findings.append({
+                    "rule_id": "IF-03",
+                    "severity": "P1",
+                    "category": "interface",
+                    "net": f"{np_n}/{nn_n}",
+                    "target": r.display_label(),
+                    "message": f"{proto} 端接电阻 {r.display_label()} 解析阻值 {r.ohm:.0f} Ω 偏离标准 120 Ω",
+                    "advisory": True,
+                })
+
+    # 6. IF-04: USB Type-C CC1/CC2 独立 5.1 kΩ 下拉核验
+    cc_nets = sorted(n for n in all_nets if _USB_CC_RE.search(n))
+    cc_res_map: Dict[str, Set[str]] = {}
+    for net in cc_nets:
+        pds = [comp_map[d] for d, ns in sorted(resistors.items()) if net in ns and any(is_gnd_net(x) for x in ns)]
+        pd_ics = [d for d, ns in comp_nets.items() if net in ns and comp_map.get(d) and comp_map[d].role == "ic"]
+        cc_res_map[net] = {r.designator for r in pds}
+        if not pds and not pd_ics:
+            findings.append({
+                "rule_id": "IF-04",
+                "severity": "P0",
+                "category": "interface",
+                "net": net,
+                "target": net,
+                "message": f"Type-C {net} 缺失独立 5.1 kΩ 下拉电阻到 GND（且无 PD 芯片），使用双头 C-to-C 线时将输出 0 V",
+                "advisory": False,
+            })
+        for r in pds:
+            if r.ohm is not None and not (4_500.0 <= r.ohm <= 5_600.0):
+                findings.append({
+                    "rule_id": "IF-04",
+                    "severity": "P1",
+                    "category": "interface",
+                    "net": net,
+                    "target": r.display_label(),
+                    "message": f"Type-C {net} 下拉电阻 {r.display_label()} 解析阻值 {r.ohm:.0f} Ω 偏离标准 5.1 kΩ",
+                    "advisory": True,
+                })
+    if len(cc_nets) >= 2:
+        shared = sorted(cc_res_map.get(cc_nets[0], set()) & cc_res_map.get(cc_nets[1], set()))
+        if shared:
+            findings.append({
+                "rule_id": "IF-04",
+                "severity": "P0",
+                "category": "interface",
+                "net": f"{cc_nets[0]}/{cc_nets[1]}",
+                "target": ", ".join(shared),
+                "message": f"Type-C {cc_nets[0]} 与 {cc_nets[1]} 严禁共用单颗下拉电阻 {shared}，必须各自独立接 5.1 kΩ 到 GND",
+                "advisory": False,
+            })
+
+    # 7. MCU-01: BOOT0 / NRST 启动与复位引脚防悬空检查
+    for net in sorted(all_nets):
+        if _BOOT_RE.search(net):
+            has_bias = any(net in ns for ns in resistors.values())
+            if not has_bias:
+                findings.append({
+                    "rule_id": "MCU-01",
+                    "severity": "P1",
+                    "category": "mcu_boot",
+                    "net": net,
+                    "target": net,
+                    "message": f"MCU 启动脚 {net} 未检测到上下拉偏置电阻，悬空可能导致偶发无法正常启动",
+                    "advisory": True,
+                })
+
+    # 8. DFT-01: 关键电源轨专用测试点覆盖率统计（信息级提示）
+    rails_without_tp = [r["net"] for r in power_tree["power_rails"] if not r["dedicated_testpoints"]]
+
+    uart_nets = sorted(n for n in all_nets if _UART_RE.search(n) and not _CAN_LOGIC_RE.search(n))
+    spi_nets = sorted(n for n in all_nets if _SPI_RE.search(n))
+    crystals = [c.display_label() for c in project.components if c.role == "crystal"]
+
+    p0_count = sum(1 for f in findings if f["severity"] == "P0")
+    p1_count = sum(1 for f in findings if f["severity"] == "P1")
+
+    return {
+        "project": project.summary(),
+        "power_tree": power_tree,
+        "interfaces_detected": {
+            "diff_pairs": [f"{p['protocol']}:{p['net_p']}/{p['net_n']}" for p in diff_pairs],
+            "i2c": i2c_nets,
+            "spi": spi_nets,
+            "uart": uart_nets,
+            "usb_cc": cc_nets,
+            "crystals": crystals,
+        },
+        "dft_coverage": {
+            "power_rail_count": len(power_tree["power_rails"]),
+            "power_rails_with_tp": len(power_tree["power_rails"]) - len(rails_without_tp),
+            "rails_missing_dedicated_tp": rails_without_tp,
+        },
+        "summary": {
+            "total_findings": len(findings),
+            "p0_blocking": p0_count,
+            "p1_review": p1_count,
+            "passed_no_p0": p0_count == 0,
+        },
+        "findings": findings,
+    }
