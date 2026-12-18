@@ -8,6 +8,8 @@ build/
 venv/
 .env
 out/
+demo_out/
+fixture_out/
 tmp/
 *.local.html
 *.local.json
