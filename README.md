@@ -18,8 +18,9 @@
 
 - 🔍 **打样前电路与接口防呆体检（`audit`）**：自动识别电源树、5 大常用通信接口（UART / I2C / SPI / USB-C / CAN & RS485）、MCU 关键启动脚及测试点覆盖率；
 - ⚡ **一键生成上电防冒烟 Bring-up 点测工单（`plan`）**：自动生成分阶段实测清单（Stage 0 外观与断电蜂鸣档测短路 → Stage 1 上电测电源轨电压 → Stage 2 时钟与外设接口核对），并自动推荐每条电源轨最易下表笔的物理焊盘与坐标；
-- 🧭 **交互式 2D 点测与故障反查网页看板（规划中 / M2）**：鼠标点击工单步骤或输入“3V3 短路 / I2C 无响应”，板图实时高亮关联焊盘与按排查优先级排序的嫌疑器件；
-- 🤖 **原生 CLI 联动 + 标准 MCP Server（规划中 / M3）**：支持调用 `lceda-pro` CLI 执行原生 DRC 门禁，同时暴露标准 MCP 工具供 AI 编程助手（及可选 Gemini API）做自然语言故障解读。
+- 🧭 **故障现象反向链路追踪（`trace`）**：输入“3V3 短路”“3.3V 没电压”“I2C 无响应”“USB 无法识别”或任意位号/网名，沿电源树与网表自动反推上下游供电链路、推荐表笔坐标与按维修概率排序的嫌疑器件；
+- 🗺️ **交互式 2D 点测与排错网页看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词即可实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；
+- 🤖 **AI Skill + 原生 CLI 联动 + 标准 MCP Server（`SKILL.md` 已内置 / M3 推进 MCP 与 DRC 门禁）**：仓库自带 `SKILL.md` 可直接挂载到 AI 宿主，M3 将补齐 `lceda-pro` CLI 原生 DRC 门禁、标准 MCP Server 及多模型厂商实测验证记录。
 
 ---
 
@@ -31,11 +32,12 @@ lceda-bringup/
 │   ├── project_loader.py   # 零依赖 .eprj3 / .epcb2 / .epro2 工程解析与网表模型
 │   ├── circuit_audit.py    # 电源轨、5 大通信接口、MCU 启动脚与测试点体检引擎
 │   ├── bringup_plan.py     # 分阶段上电防冒烟点测工单与最佳表笔焊盘推荐
-│   ├── fault_tracer.py     # [M2] 故障现象 → 网表嫌疑器件链路反查引擎
-│   ├── board_viewer.py     # [M2] 零依赖交互式 2D PCB 点测与高亮排错网页生成器
+│   ├── fault_tracer.py     # 故障现象 → 电源树/网表嫌疑器件反向追踪引擎
+│   ├── board_viewer.py     # 零依赖交互式 2D PCB 点测与故障高亮网页生成器
 │   ├── drc_runner.py       # [M3] 嘉立创 lceda-pro CLI 原生无头 DRC 门禁封装
 │   ├── mcp_server.py       # [M3] 标准 MCP Server（无缝接入 AI Agent / 大模型）
 │   └── cli.py              # 统一命令行入口 `lceda-bringup`
+├── SKILL.md                # AI Coding Agent 即装即用技能定义文件
 ├── cases/                  # 可公开复现的 .eprj3 演示工程与验收基线（>= 3 例）
 ├── tests/                  # 自动化单元测试（unittest）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
@@ -61,6 +63,12 @@ PYTHONPATH=src python -m lceda_bringup audit <path/to/project.eprj3>
 
 # 4. 生成分阶段上电防冒烟点测工单（Markdown / JSON）
 PYTHONPATH=src python -m lceda_bringup plan <path/to/project.eprj3> --format md
+
+# 5. 输入故障现象反查嫌疑器件链路与推荐测点
+PYTHONPATH=src python -m lceda_bringup trace <path/to/project.eprj3> "3V3 短路" --format md
+
+# 6. 生成单文件离线 2D 交互式点测与故障高亮网页看板（加 --open 自动浏览器打开）
+PYTHONPATH=src python -m lceda_bringup view <path/to/project.eprj3> --symptom "3V3 短路" -o bringup_viewer.html --open
 ```
 
 ---
@@ -69,9 +77,9 @@ PYTHONPATH=src python -m lceda_bringup plan <path/to/project.eprj3> --format md
 
 详细量化指标与实时验收进度见 [ACCEPTANCE.md](ACCEPTANCE.md)：
 
-- **M1（当前）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
-- **M2**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）；
-- **M3**：`lceda-pro` CLI 原生严格 DRC 门禁联动 + 标准 MCP Server + 可选 Gemini 自然语言故障解读；
+- **M1（✅ 已完成）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
+- **M2（✅ 当前已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`（10/10 单测通过）；
+- **M3（下一步）**：`lceda-pro` CLI 原生严格 DRC 门禁联动 + 标准 MCP Server + DFT 表笔可测性间隙评估与可选 1:1 测试底板生成 + 多模型厂商同任务验证；
 - **M4**：3 套完全公开、可一键复现的典型 `.eprj3` 演示案例（STM32 传感器板 / ESP32 Type-C 底板 / 工业 CAN-RS485 控制板）+ 实机演示视频。
 
 ---
