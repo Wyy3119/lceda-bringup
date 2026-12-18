@@ -29,7 +29,7 @@ DEFAULT_PROVIDERS = ("gemini", "zhipu", "qwen", "deepseek")
 
 
 def load_local_dotenv(env_path: Path) -> Dict[str, str]:
-    """轻量读取本地 .env（不覆盖已存在的进程环境变量，零第三方依赖）。"""
+    """轻量读取本地 .env（优先覆盖失效的旧系统环境变量，零第三方依赖）。"""
     loaded: Dict[str, str] = {}
     if not env_path.is_file():
         return loaded
@@ -40,7 +40,7 @@ def load_local_dotenv(env_path: Path) -> Dict[str, str]:
         key, val = line.split("=", 1)
         key = key.strip()
         val = val.strip().strip('"').strip("'")
-        if key and val and key not in os.environ:
+        if key and val:
             os.environ[key] = val
             loaded[key] = "***"
     return loaded
