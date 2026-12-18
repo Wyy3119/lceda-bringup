@@ -41,8 +41,14 @@ lceda-bringup/
 │   ├── llm_client.py       # 零依赖多模型厂商适配器（Gemini / GLM / Qwen / DeepSeek）
 │   └── cli.py              # 统一命令行入口 `lceda-bringup`
 ├── SKILL.md                # AI Coding Agent 即装即用技能定义文件
-├── cases/                  # 可公开复现的 .eprj3 演示工程与验收基线（>= 3 例）
-├── tests/                  # 自动化单元测试（unittest）
+├── cases/                  # 3 套完全公开原创 .eprj3 演示工程与验收说明
+│   ├── 01_stm32_sensor_node/
+│   ├── 02_esp32_typec_pitfalls/
+│   └── 03_industrial_can_rs485/
+├── scripts/
+│   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
+│   └── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
+├── tests/                  # 自动化单元测试（20/20 unittest）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
 ```
@@ -58,8 +64,11 @@ lceda-bringup/
 git clone https://github.com/Wyy3119/lceda-bringup.git
 cd lceda-bringup
 
-# 2. 运行全部单元测试
+# 2. 运行全部单元测试（20/20 通过）
 python -m unittest discover -s tests -v
+
+# 2.5 一键批跑仓库内置 3 套公开 .eprj3 案例（产出工单/反查报告/2D 看板/1:1 针床 .eprj3）
+PYTHONPATH=src python scripts/run_cases_demo.py
 
 # 3. 对 .eprj3 工程目录或 .epro2 工程包运行电路体检
 PYTHONPATH=src python -m lceda_bringup audit <path/to/project.eprj3>
@@ -109,8 +118,8 @@ PYTHONPATH=src python -m lceda_bringup mcp
 
 - **M1（✅ 已完成）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
 - **M2（✅ 已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`；
-- **M3（✅ 当前已完成）**：`lceda-pro` CLI 原生严格 DRC 门禁（`drc_runner.py`）+ DFT 物理间隙求解与 1:1 Pogo-Pin 针床 `.eprj3` 生成器（`dft_fixture.py`）+ 标准 Stdio MCP Server（`mcp_server.py`）+ 多厂商模型适配（`llm_client.py`）（15/15 单测通过）；
-- **M4（下一步）**：3 套完全公开、可一键复现的典型 `.eprj3` 演示案例（STM32 传感器板 / ESP32 Type-C 底板 / 工业 CAN-RS485 控制板）+ 多厂商实测验证记录 + 实机演示视频。
+- **M3（✅ 已完成并经真机实测）**：`lceda-pro` CLI 原生严格 DRC 门禁（`drc_runner.py`）+ DFT 物理间隙求解与 1:1 Pogo-Pin 针床 `.eprj3` 生成器（`dft_fixture.py`）+ 标准 Stdio MCP Server（`mcp_server.py`）+ 多厂商模型适配（`llm_client.py`）；
+- **M4（🟡 核心案例已落盘，待录演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固（20/20 单测通过）；下一步补充多模型实测记录与 75 秒操作演示视频。
 
 ---
 
