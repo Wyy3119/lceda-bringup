@@ -154,6 +154,13 @@ class TestM2FaultTracerAndViewer(unittest.TestCase):
         self.assertEqual(len(re.findall(r"</script>", html_doc, re.IGNORECASE)), 1)
         self.assertIn(r"<\/script>", html_doc)
         self.assertIn("3V3 短路", html_doc)
+        # v0.6.0 交互式实测录数、自动判 PASS/FAIL 与导出报告钩子
+        self.assertIn("btn-export-md", html_doc)
+        self.assertIn("btn-export-json", html_doc)
+        self.assertIn("evaluateMeasurement", html_doc)
+        self.assertIn("buildBringupReportMarkdown", html_doc)
+        self.assertIn("parseOhmValue", html_doc)
+        self.assertIn("jump-trace", html_doc)
 
     def test_cli_trace_and_view_end_to_end(self):
         with tempfile.TemporaryDirectory() as td:

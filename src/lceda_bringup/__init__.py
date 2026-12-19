@@ -1,6 +1,6 @@
 """LCEDA-Bringup: 嘉立创 .eprj3 硬件上电调试与电路防呆套件。"""
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from .board_viewer import render_board_viewer_html
 from .bringup_plan import generate_bringup_plan, render_plan_markdown

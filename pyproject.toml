@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lceda-bringup"
-version = "0.5.0"
+version = "0.6.0"
 description = "嘉立创 EDA 专业版 .eprj3 硬件打样前电路防呆、上电防冒烟点测工单与故障反查工具箱"
 readme = "README.md"
 license = {text = "MIT"}

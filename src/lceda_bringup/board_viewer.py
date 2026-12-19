@@ -413,6 +413,41 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   .step-list { margin: 4px 0 0; padding-left: 18px; font-size: 12px; color: var(--text); line-height: 1.6; }
   .step-list li { margin-bottom: 4px; }
 
+  /* 交互式实测录数与验收报告栏 */
+  .log-summary {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 11px; margin-bottom: 10px; box-shadow: var(--shadow);
+  }
+  .log-summary-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+  .log-bar { height: 6px; border-radius: 999px; background: var(--panel-2); overflow: hidden; border: 1px solid var(--border); margin-bottom: 8px; }
+  .log-bar-fill { height: 100%; background: linear-gradient(90deg, #16a34a, #22c55e); transition: width 0.2s; }
+  .log-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .log-actions .btn { padding: 4px 8px; font-size: 11.5px; }
+  .meas-row {
+    display: flex; align-items: center; gap: 5px; margin-top: 7px; padding-top: 6px;
+    border-top: 1px dashed var(--border); flex-wrap: wrap;
+  }
+  .meas-input {
+    flex: 1; min-width: 108px; background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 5px; padding: 3px 7px; font-size: 11.5px;
+    outline: none; font-family: "Cascadia Code", "Consolas", monospace;
+  }
+  .meas-input:focus { border-color: var(--accent); background: var(--panel); }
+  .status-chip {
+    font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 4px;
+    border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--muted); cursor: pointer;
+  }
+  .status-chip.pass { background: #dcfce7; color: #15803d; border-color: #86efac; }
+  .status-chip.fail { background: #fee2e2; color: #dc2626; border-color: #fca5a5; }
+  body.dark .status-chip.pass { background: #052e16; color: #86efac; border-color: #166534; }
+  body.dark .status-chip.fail { background: #450a0a; color: #fca5a5; border-color: #991b1b; }
+  .card.st-pass { border-left: 3px solid #16a34a; }
+  .card.st-fail { border-left: 3px solid #dc2626; }
+  .jump-trace {
+    font-size: 11px; color: var(--red); font-weight: 600; cursor: pointer;
+    text-decoration: underline; background: none; border: 0; padding: 0 2px;
+  }
+
   /* 右侧嘉立创专业版经典纯黑高对比 PCB 画布 */
   .canvas-wrap {
     flex: 1; position: relative; overflow: hidden;
@@ -538,7 +573,131 @@ const state = {
   panStart: null,
   selectedCardEl: null,
   doneSteps: new Set(),
+  logs: {},
 };
+
+const LOG_STORAGE_KEY = `lceda-bringup:log:${DATA.meta.pcb_name}`;
+
+function loadBringupLogs() {
+  try {
+    const raw = localStorage.getItem(LOG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") state.logs = parsed;
+    }
+  } catch (_err) {
+    // file:// 沙箱可能禁用 localStorage，降级为内存态
+  }
+}
+
+function saveBringupLogs() {
+  try {
+    localStorage.setItem(LOG_STORAGE_KEY, JSON.stringify(state.logs));
+  } catch (_err) {
+    // ignore storage errors
+  }
+}
+
+function getAllPlanSteps() {
+  const st = DATA.plan.stages;
+  return [
+    ...st.stage0_power_off_short_check.map((s) => ({ ...s, stage: "S0" })),
+    ...st.stage1_power_on_voltage_check.map((s) => ({ ...s, stage: "S1" })),
+    ...st.stage2_clock_and_interface_check.map((s) => ({ ...s, stage: "S2" })),
+  ];
+}
+
+function parseOhmValue(text) {
+  const s = String(text || "").trim().replace(/\s+/g, "");
+  if (!s) return null;
+  if (/^(ol|open|开路|无穷|∞)$/i.test(s)) return Infinity;
+  if (/短路|short|蜂鸣|鸣响|beep/i.test(s)) return 0;
+  const m = s.match(/^([0-9]+(?:\.[0-9]+)?)(M|m|k|K|ω|Ω|ohm|OHM|r|R)?(?:ω|Ω|ohm|OHM)?$/);
+  if (!m) return null;
+  const num = parseFloat(m[1]);
+  const unit = m[2] || "";
+  if (unit === "k" || unit === "K") return num * 1000;
+  if (unit === "M") return num * 1e6;
+  if (unit === "m") return num * 1e-3;
+  return num;
+}
+
+function parseVoltValue(text) {
+  const s = String(text || "").trim().replace(/\s+/g, "");
+  const m = s.match(/^(-?[0-9]+(?:\.[0-9]+)?)\s*v?$/i);
+  return m ? parseFloat(m[1]) : null;
+}
+
+function evaluateMeasurement(step, rawValue) {
+  const v = String(rawValue || "").trim();
+  if (!v) return { status: "", hint: "" };
+  if (step.stage === "S0") {
+    const ohm = parseOhmValue(v);
+    if (ohm === null) return { status: "", hint: "已记录（如输入阻值可自动判短路）" };
+    if (ohm < 20) return { status: "fail", hint: `实测 ${v} < 20 Ω，疑似对地短路` };
+    return { status: "pass", hint: `实测 ${v}，无硬短路` };
+  }
+  if (step.stage === "S1") {
+    const measured = parseVoltValue(v);
+    const nomMatch = String(step.expected_voltage || "").match(/([0-9]+(?:\.[0-9]+)?)/);
+    if (measured === null || !nomMatch) return { status: "", hint: "已记录" };
+    const nom = parseFloat(nomMatch[1]);
+    const tol = nom * 0.1;
+    if (Math.abs(measured - nom) <= tol) {
+      return { status: "pass", hint: `在 ${nom.toFixed(2)}V ±10% 内` };
+    }
+    const pct = nom > 0 ? (((measured - nom) / nom) * 100).toFixed(1) : "N/A";
+    return { status: "fail", hint: `偏差 ${pct}%（预期 ${nom.toFixed(2)}V ±10%）` };
+  }
+  return { status: "", hint: "已记录" };
+}
+
+function buildBringupReportMarkdown() {
+  const m = DATA.meta;
+  const now = new Date().toLocaleString("zh-CN", { hour12: false });
+  const steps = getAllPlanSteps();
+  let passCnt = 0, failCnt = 0, doneCnt = 0;
+  const rows = [];
+  for (const s of steps) {
+    const rec = state.logs[s.step_id] || {};
+    const st = rec.status || "";
+    if (st === "pass") { passCnt++; doneCnt++; }
+    else if (st === "fail") { failCnt++; doneCnt++; }
+    else if (rec.value) doneCnt++;
+    const label = s.stage === "S0" ? `${s.net} 对地短路检查`
+      : s.stage === "S1" ? `${s.net} 上电电压（预期 ${s.expected_voltage}）`
+      : s.topic;
+    const statusText = st === "pass" ? "PASS" : st === "fail" ? "FAIL" : "PENDING";
+    rows.push(`| ${s.step_id} | ${s.stage} | ${label} | ${rec.value || "-"} | ${statusText} | ${rec.note || rec.hint || "-"} |`);
+  }
+  const verdict = failCnt > 0 ? `存在 ${failCnt} 项 FAIL，建议排查后复测` : (doneCnt === steps.length && steps.length > 0 ? "全部实测项 PASS" : `已完成 ${doneCnt}/${steps.length} 项`);
+  return [
+    `# ${m.pcb_name} 上电调试（Bring-up）验收报告`,
+    "",
+    `- **生成时间**：${now}`,
+    `- **板卡信息**：${m.width_mm} × ${m.height_mm} mm · ${m.component_count} 器件 · ${m.pad_count} 焊盘 · ${m.net_count} 网络`,
+    `- **审计摘要**：P0 致命 ${DATA.audit.summary.p0_blocking} / P1 复核 ${DATA.audit.summary.p1_review}`,
+    `- **调试结论**：**${verdict}**（已测 ${doneCnt}/${steps.length}，PASS ${passCnt}，FAIL ${failCnt}）`,
+    "",
+    "| 步骤 | 阶段 | 测试项 | 实测值 | 结论 | 备注/自动判定 |",
+    "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ...rows,
+    "",
+    "> 由 LCEDA-Bringup 2D 调试看板本地离线生成（零云端上传）。",
+    "",
+  ].join("\n");
+}
+
+function downloadTextFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 100);
+}
 
 function esc(s) {
   return String(s == null ? "" : s)
@@ -902,11 +1061,62 @@ function findPadByTargetText(net) {
   return pad ? { sx: pad.sx, sy: pad.sy, label: `${pad.designator}.${pad.pad_num}` } : null;
 }
 
-/* ---------------- Tab 1: 上电工单 ---------------- */
+/* ---------------- Tab 1: 上电工单（含实测录数、自动判 PASS/FAIL 与导出报告） ---------------- */
+function updateLogSummaryBar() {
+  const bar = document.getElementById("log-summary-box");
+  if (!bar) return;
+  const steps = getAllPlanSteps();
+  let passCnt = 0, failCnt = 0, doneCnt = 0;
+  for (const s of steps) {
+    const rec = state.logs[s.step_id] || {};
+    if (rec.status === "pass") { passCnt++; doneCnt++; }
+    else if (rec.status === "fail") { failCnt++; doneCnt++; }
+    else if (rec.value) doneCnt++;
+  }
+  const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : 0;
+  const statsEl = document.getElementById("log-stats-text");
+  const fillEl = document.getElementById("log-bar-fill");
+  if (statsEl) {
+    statsEl.innerHTML = `已测 ${doneCnt}/${steps.length} · <span class="txt-green">PASS ${passCnt}</span> · <span class="txt-red">FAIL ${failCnt}</span>`;
+  }
+  if (fillEl) {
+    fillEl.style.width = `${pct}%`;
+    fillEl.style.background = failCnt > 0 ? "linear-gradient(90deg, #dc2626, #f59e0b)" : "linear-gradient(90deg, #16a34a, #22c55e)";
+  }
+}
+
+function buildMeasRowHtml(stepId, placeholder, failSymptom) {
+  const rec = state.logs[stepId] || {};
+  const st = rec.status || "";
+  const val = rec.value || "";
+  const hint = rec.hint || "";
+  return `
+    <div class="meas-row" data-step-row="${esc(stepId)}">
+      <input class="meas-input" data-meas-for="${esc(stepId)}" value="${esc(val)}" placeholder="${esc(placeholder)}" />
+      <button type="button" class="status-chip ${st === "pass" ? "pass" : ""}" data-set-status="pass" data-step-id="${esc(stepId)}">PASS</button>
+      <button type="button" class="status-chip ${st === "fail" ? "fail" : ""}" data-set-status="fail" data-step-id="${esc(stepId)}">FAIL</button>
+      ${failSymptom ? `<button type="button" class="jump-trace" data-jump-symptom="${esc(failSymptom)}" style="display:${st === "fail" ? "inline" : "none"}">→ 追踪故障</button>` : ""}
+      <div class="card-sub meas-hint" data-hint-for="${esc(stepId)}" style="width:100%;margin-top:2px;font-size:11px;display:${hint ? "block" : "none"}">${esc(hint)}</div>
+    </div>`;
+}
+
 function renderPlanTab() {
   const pane = document.getElementById("pane-plan");
   const plan = DATA.plan;
-  let htmlOut = "";
+  loadBringupLogs();
+  let htmlOut = `
+    <div class="log-summary" id="log-summary-box">
+      <div class="log-summary-top">
+        <span>📋 实测录数与验收单</span>
+        <span id="log-stats-text" class="mono"></span>
+      </div>
+      <div class="log-bar"><div class="log-bar-fill" id="log-bar-fill" style="width:0%"></div></div>
+      <div class="log-actions">
+        <button type="button" class="btn primary" id="btn-export-md">导出验收报告 .md</button>
+        <button type="button" class="btn" id="btn-export-json">导出 JSON</button>
+        <button type="button" class="btn" id="btn-clear-logs">清空记录</button>
+      </div>
+    </div>`;
 
   if (plan.power_links.length) {
     htmlOut += `<div class="section-title">自动识别电源树</div><div style="margin-bottom:8px">`;
@@ -918,11 +1128,12 @@ function renderPlanTab() {
 
   htmlOut += `<div class="section-title">Stage 0 · 断电防冒烟（蜂鸣档测短路）</div>`;
   for (const s of plan.stages.stage0_power_off_short_check) {
+    const rec = state.logs[s.step_id] || {};
     const topSus = (s.if_short_suspects || []).slice(0, 3).map((x) => x.designator).join(" → ");
     htmlOut += `
-      <div class="card plan-s0" data-step="${esc(s.step_id)}" data-net="${esc(s.net)}">
+      <div class="card plan-s0 ${rec.status ? "st-" + rec.status : ""}" data-step="${esc(s.step_id)}" data-net="${esc(s.net)}">
         <div class="card-head">
-          <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" />
+          <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" ${rec.status === "pass" ? "checked" : ""} />
           <span><span class="mono txt-red">${esc(s.step_id)}</span> ${esc(s.net)} 对地短路检查</span>
         </div>
         <div class="card-sub">
@@ -930,39 +1141,133 @@ function renderPlanTab() {
           黑表笔：<span class="mono txt-blue">${esc(s.gnd_reference)}</span>
           ${topSus ? `<br/>若短路优先查：<span class="mono txt-amber">${esc(topSus)}</span>` : ""}
         </div>
+        ${buildMeasRowHtml(s.step_id, "实测阻值 如 1.2kΩ / 0Ω", `${s.net} 短路`)}
       </div>`;
   }
 
   htmlOut += `<div class="section-title">Stage 1 · 限流上电逐级测电压</div>`;
   for (const s of plan.stages.stage1_power_on_voltage_check) {
+    const rec = state.logs[s.step_id] || {};
     htmlOut += `
-      <div class="card plan-s1" data-step="${esc(s.step_id)}" data-net="${esc(s.net)}">
+      <div class="card plan-s1 ${rec.status ? "st-" + rec.status : ""}" data-step="${esc(s.step_id)}" data-net="${esc(s.net)}">
         <div class="card-head">
-          <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" />
+          <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" ${rec.status === "pass" ? "checked" : ""} />
           <span><span class="mono txt-green">${esc(s.step_id)}</span> ${esc(s.net)} 预期 ${esc(s.expected_voltage)}</span>
         </div>
         <div class="card-sub">测点：<span class="mono">${esc(s.probe_target)}</span></div>
+        ${buildMeasRowHtml(s.step_id, `实测电压 如 ${s.expected_voltage}`, `${s.net} 没电压`)}
       </div>`;
   }
 
   if (plan.stages.stage2_clock_and_interface_check.length) {
     htmlOut += `<div class="section-title">Stage 2 · 时钟与通信接口核验</div>`;
     for (const s of plan.stages.stage2_clock_and_interface_check) {
+      const rec = state.logs[s.step_id] || {};
+      const jumpQ = (s.targets && s.targets[0]) ? String(s.targets[0]).split(":")[0] : "";
       htmlOut += `
-        <div class="card plan-s2" data-step="${esc(s.step_id)}">
+        <div class="card plan-s2 ${rec.status ? "st-" + rec.status : ""}" data-step="${esc(s.step_id)}">
           <div class="card-head">
-            <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" />
+            <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" ${rec.status === "pass" ? "checked" : ""} />
             <span><span class="mono txt-blue">${esc(s.step_id)}</span> ${esc(s.topic)}</span>
           </div>
           <div class="card-sub">${esc(s.action)}<br/><span class="mono">${esc(s.targets.join(", "))}</span></div>
+          ${buildMeasRowHtml(s.step_id, "实测现象/备注 如 正常起振 / 119.4Ω", jumpQ)}
         </div>`;
     }
   }
 
   pane.innerHTML = htmlOut;
+  updateLogSummaryBar();
+
+  const stepsById = Object.fromEntries(getAllPlanSteps().map((s) => [s.step_id, s]));
+  const syncCardVisual = (stepId) => {
+    const rec = state.logs[stepId] || {};
+    const card = pane.querySelector(`.card[data-step="${CSS.escape(stepId)}"]`);
+    if (card) {
+      card.classList.toggle("st-pass", rec.status === "pass");
+      card.classList.toggle("st-fail", rec.status === "fail");
+      const chk = card.querySelector(".step-chk");
+      if (chk) chk.checked = rec.status === "pass";
+      card.querySelectorAll(".status-chip").forEach((b) => {
+        b.classList.toggle("pass", b.getAttribute("data-set-status") === "pass" && rec.status === "pass");
+        b.classList.toggle("fail", b.getAttribute("data-set-status") === "fail" && rec.status === "fail");
+      });
+      const jt = card.querySelector(".jump-trace");
+      if (jt) jt.style.display = rec.status === "fail" ? "inline" : "none";
+      const hintEl = card.querySelector(".meas-hint");
+      if (hintEl) {
+        hintEl.textContent = rec.hint || "";
+        hintEl.style.display = rec.hint ? "block" : "none";
+      }
+    }
+    updateLogSummaryBar();
+  };
+
+  pane.querySelectorAll(".meas-row").forEach((row) => {
+    row.addEventListener("click", (ev) => ev.stopPropagation());
+  });
+
+  pane.querySelectorAll(".meas-input").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const sid = inp.getAttribute("data-meas-for");
+      const step = stepsById[sid];
+      const evalRes = step ? evaluateMeasurement(step, inp.value) : { status: "", hint: "" };
+      state.logs[sid] = { ...(state.logs[sid] || {}), value: inp.value, status: evalRes.status, hint: evalRes.hint, updated_at: new Date().toISOString() };
+      saveBringupLogs();
+      syncCardVisual(sid);
+    });
+  });
+
+  pane.querySelectorAll(".status-chip").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const sid = btn.getAttribute("data-step-id");
+      const want = btn.getAttribute("data-set-status");
+      const cur = (state.logs[sid] || {}).status || "";
+      const next = cur === want ? "" : want;
+      state.logs[sid] = { ...(state.logs[sid] || {}), status: next, updated_at: new Date().toISOString() };
+      saveBringupLogs();
+      syncCardVisual(sid);
+    });
+  });
+
+  pane.querySelectorAll(".jump-trace").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const q = btn.getAttribute("data-jump-symptom");
+      if (!q) return;
+      switchTab("trace");
+      const input = document.getElementById("trace-input");
+      if (input) {
+        input.value = q;
+        const res = clientSideTrace(q);
+        if (res) renderTraceResult(res);
+      }
+    });
+  });
 
   pane.querySelectorAll(".step-chk").forEach((chk) => {
     chk.addEventListener("click", (ev) => ev.stopPropagation());
+    chk.addEventListener("change", () => {
+      const sid = chk.getAttribute("data-id");
+      state.logs[sid] = { ...(state.logs[sid] || {}), status: chk.checked ? "pass" : "", updated_at: new Date().toISOString() };
+      saveBringupLogs();
+      syncCardVisual(sid);
+    });
+  });
+
+  document.getElementById("btn-export-md").addEventListener("click", () => {
+    downloadTextFile(`${DATA.meta.pcb_name}_bringup_report.md`, buildBringupReportMarkdown(), "text/markdown;charset=utf-8");
+  });
+  document.getElementById("btn-export-json").addEventListener("click", () => {
+    const out = { pcb_name: DATA.meta.pcb_name, exported_at: new Date().toISOString(), audit_summary: DATA.audit.summary, logs: state.logs };
+    downloadTextFile(`${DATA.meta.pcb_name}_bringup_log.json`, JSON.stringify(out, null, 2), "application/json;charset=utf-8");
+  });
+  document.getElementById("btn-clear-logs").addEventListener("click", () => {
+    if (!Object.keys(state.logs).length) return;
+    state.logs = {};
+    saveBringupLogs();
+    renderPlanTab();
   });
 
   pane.querySelectorAll(".plan-s0").forEach((card) => {

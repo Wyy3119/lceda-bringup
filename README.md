@@ -2,9 +2,22 @@
 
 > **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098)
 
+[![CI](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero-2EA44F?style=flat-square)](#快速开始)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+
+## 实机效果预览
+
+| 交互式 2D 上电工单与实测验收单（`v0.6.0`） | 故障现象反查 + 红表笔定位（`P0/IF-04`） |
+| :---: | :---: |
+| ![2D Bring-up Plan & Logger](docs/images/viewer_2d_plan.png) | ![2D Fault Trace](docs/images/viewer_2d_trace.png) |
+
+| 嘉立创专业版真机 · 140 器件开发板辅助层净化高亮 | 嘉立创专业版真机 · `+5V` 主干原生定位特写 |
+| :---: | :---: |
+| ![Live LCEDA Pro 140-comp](docs/images/live_eda_140comp.png) | ![Live LCEDA Pro Zoom](docs/images/live_eda_zoom.png) |
+
+![10 Model Vendors Benchmark](docs/images/benchmark_10_vendors.png)
 
 ## 为什么做这个工具？
 
@@ -19,7 +32,7 @@
 - 🔍 **打样前电路与接口防呆体检（`audit`）**：自动识别电源树、5 大常用通信接口（UART / I2C / SPI / USB-C / CAN & RS485）、MCU 关键启动脚及测试点覆盖率；
 - ⚡ **一键生成上电防冒烟 Bring-up 点测工单（`plan`）**：自动生成分阶段实测清单（Stage 0 外观与断电蜂鸣档测短路 → Stage 1 上电测电源轨电压 → Stage 2 时钟与外设接口核对），并自动推荐每条电源轨最易下表笔的物理焊盘与坐标；
 - 🧭 **故障现象反向链路追踪（`trace`）**：输入“3V3 短路”“3.3V 没电压”“I2C 无响应”“USB 无法识别”或任意位号/网名，沿电源树与网表自动反推上下游供电链路、推荐表笔坐标与按维修概率排序的嫌疑器件；
-- 🗺️ **交互式 2D 点测与排错网页看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词即可实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；
+- 🗺️ **交互式 2D 点测与实测验收看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；**支持原地录入阻值/电压实测值（自动判定 `PASS / FAIL`，`FAIL` 一键跳转故障反查）、本地自动保存与一键导出 Markdown/JSON 调试报告**；
 - 📐 **DFT 可测性间隙求解 & 1:1 针床底板 `.eprj3` 生成（`dft` / `fixture`）**：计算所有关键电源/通信测点的边缘铜隙与中心距，自动避开细脚与探针碰撞，1:1 生成零偏移 Pogo-Pin 测试架底板 `.eprj3` 工程与引脚映射表并执行回读闭环自检；
 - 🤖 **原生画布联动 + CLI 门禁 + 标准 MCP Server + 多模型兼容（`doctor` / `drc` / `gate` / `live` / `mcp` / `explain`）**：直接联动本机嘉立创专业版 `lceda-pro` CLI 执行无头严格 DRC（Fail-Closed），支持自动隐藏 3D 外壳/机械等辅助层、原生高亮故障网络、选中并缩放定位嫌疑器件、导出高清画布 PNG 与真实 3D `.obj`/`.step` 模型；内置标准 Stdio MCP Server（8 工具）与 `SKILL.md`，已实测通过 **10 家**大模型厂商同任务验证。
 
