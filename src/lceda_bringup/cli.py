@@ -16,6 +16,7 @@ from .circuit_audit import discover_power_tree, run_circuit_audit
 from .dft_fixture import analyze_dft_accessibility, generate_pogo_fixture_eprj3
 from .drc_runner import probe_lceda_cli, run_combined_gate, run_native_drc
 from .fault_tracer import render_trace_markdown, trace_fault
+from .live_eda import run_live_focus
 from .llm_client import PROVIDER_PRESETS, explain_fault_with_llm
 from .mcp_server import serve_stdio
 from .project_loader import load_project
@@ -48,6 +49,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ("fixture", "按待测板 1:1 测试点坐标自动生成 Pogo-Pin 针床测试底板 .eprj3 工程"),
         ("drc", "调用本机 lceda-pro CLI 执行原生无头严格 DRC 门禁（Fail-Closed）"),
         ("gate", "一键联合门禁：串联电路语义防呆体检 + 嘉立创原生严格 DRC"),
+        ("live", "联动本机嘉立创专业版原生画布高亮故障网络、定位嫌疑器件并导出高清截图/3D 模型"),
         ("explain", "先执行本地确定性故障溯源，再可选调用多厂商大模型生成实操解读"),
     ):
         sp = sub.add_parser(cmd_name, help=help_text)
@@ -73,6 +75,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             sp.add_argument("--no-strict", action="store_true", help="关闭严格模式（默认启用严格 DRC）")
             sp.add_argument("--lceda-bin", default=None, help="显式指定本机 lceda-pro 可执行文件路径")
             sp.add_argument("--timeout", type=int, default=90, help="原生 CLI 超时秒数（默认 90）")
+        elif cmd_name == "live":
+            sp.add_argument("--symptom", default=None, help="可选故障现象（自动运行网表反查并高亮关联网络/器件）")
+            sp.add_argument("--net", dest="nets", action="append", default=[], help="显式高亮的网络名（可重复传入）")
+            sp.add_argument("--focus", dest="focus_desigs", action="append", default=[], help="显式选中并聚焦的器件位号（可重复传入）")
+            sp.add_argument("--zoom", choices=("overview", "focus"), default="overview", help="缩放模式：整板 overview 或聚焦嫌疑器件 focus")
+            sp.add_argument("--no-declutter", action="store_true", help="关闭自动图层净化（默认隐藏 3D 外壳/机械等辅助层）")
+            sp.add_argument("--keep-open", action="store_true", help="以可见窗口模式打开并保留嘉立创专业版界面（不自动销毁会话）")
+            sp.add_argument("--snapshot", type=Path, default=None, help="可选导出原生画布渲染 PNG 快照路径")
+            sp.add_argument("--export-3d", type=Path, default=None, help="可选导出真实 3D 模型文件路径（.obj / .step）")
+            sp.add_argument("--3d-format", dest="fmt_3d", choices=("obj", "step"), default="obj", help="导出 3D 模型格式（默认 obj）")
+            sp.add_argument("--lceda-bin", default=None, help="显式指定本机 lceda-pro 可执行文件路径")
+            sp.add_argument("--timeout", type=int, default=120, help="原生 CLI 超时秒数（默认 120）")
         elif cmd_name == "explain":
             sp.add_argument("symptom", help="故障描述或网络/位号")
             sp.add_argument("--provider", choices=tuple(sorted(PROVIDER_PRESETS)), default="gemini", help="模型厂商（默认 gemini）")
@@ -109,6 +123,25 @@ def main(argv: Optional[List[str]] = None) -> int:
             args.project,
             strict=not args.no_strict,
             pcb_name=args.pcb,
+            lceda_bin=args.lceda_bin,
+            timeout_sec=args.timeout,
+        )
+        _write_output(json.dumps(res, ensure_ascii=False, indent=2), args.output)
+        return int(res.get("exit_code", 3))
+
+    if args.command == "live":
+        res = run_live_focus(
+            args.project,
+            symptom=args.symptom,
+            nets=args.nets,
+            designators=args.focus_desigs,
+            pcb_name=args.pcb,
+            declutter_layers=not args.no_declutter,
+            zoom_mode=args.zoom,
+            snapshot_path=args.snapshot,
+            export_3d_path=args.export_3d,
+            export_3d_format=args.fmt_3d,
+            keep_open=args.keep_open,
             lceda_bin=args.lceda_bin,
             timeout_sec=args.timeout,
         )

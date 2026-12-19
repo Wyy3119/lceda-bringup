@@ -253,17 +253,39 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
 <title>__TITLE__</title>
 <style>
   :root {
+    /* 默认：嘉立创 EDA 专业版 V4 亮色工业界面 + 高对比经典 PCB 画布 */
+    --bg: #f1f5f9;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --border: #dbe3ee;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #1677ff;
+    --accent-soft: rgba(22, 119, 255, 0.10);
+    --amber: #d97706;
+    --green: #16a34a;
+    --red: #dc2626;
+    --blue-txt: #0284c7;
+    --purple: #9333ea;
+    --shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  }
+  body.dark {
     --bg: #0b1120;
     --panel: #111827;
     --panel-2: #1e293b;
     --border: #334155;
+    --border-strong: #475569;
     --text: #e2e8f0;
     --muted: #94a3b8;
     --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.14);
     --amber: #f59e0b;
     --green: #22c55e;
-    --red: #ef4444;
+    --red: #f43f5e;
+    --blue-txt: #7dd3fc;
     --purple: #a855f7;
+    --shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -274,158 +296,175 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .app { display: flex; flex-direction: column; height: 100vh; }
 
-  /* 顶部工具栏 */
+  /* 顶部工业软件工具栏 */
   .topbar {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
-    flex-shrink: 0; flex-wrap: wrap;
+    padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+    box-shadow: var(--shadow); flex-shrink: 0; flex-wrap: wrap; z-index: 10;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand { display: flex; align-items: center; gap: 11px; }
   .brand-logo {
-    background: linear-gradient(135deg, #0ea5e9, #22c55e); color: #0b1120;
-    font-weight: 800; font-size: 12px; padding: 3px 8px; border-radius: 6px; letter-spacing: 0.4px;
+    background: linear-gradient(135deg, #1677ff, #06b6d4); color: #ffffff;
+    font-weight: 800; font-size: 12px; padding: 4px 10px; border-radius: 6px; letter-spacing: 0.4px;
+    box-shadow: 0 2px 6px rgba(22, 119, 255, 0.28);
   }
-  .brand-title { font-weight: 700; font-size: 14px; }
+  .brand-title { font-weight: 700; font-size: 14.5px; color: var(--text); }
   .brand-meta { font-size: 12px; color: var(--muted); }
   .badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .badge {
-    font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600;
-    border: 1px solid var(--border); background: var(--panel-2);
+    font-size: 11.5px; padding: 2px 9px; border-radius: 999px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
   }
-  .badge.ok { color: #86efac; border-color: #166534; background: #052e16; }
-  .badge.warn { color: #fde68a; border-color: #92400e; background: #451a03; }
-  .badge.err { color: #fca5a5; border-color: #991b1b; background: #450a0a; }
+  .badge.ok { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; }
+  .badge.warn { color: #b45309; border-color: #fde68a; background: #fffbeb; }
+  .badge.err { color: #dc2626; border-color: #fecaca; background: #fef2f2; }
+  body.dark .badge.ok { color: #86efac; border-color: #166534; background: #052e16; }
+  body.dark .badge.warn { color: #fde68a; border-color: #92400e; background: #451a03; }
+  body.dark .badge.err { color: #fca5a5; border-color: #991b1b; background: #450a0a; }
   .toolbar-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .btn {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 4px 9px; font-size: 12px; cursor: pointer;
-    transition: background 0.12s, border-color 0.12s;
+    background: var(--panel); color: var(--text); border: 1px solid var(--border-strong);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
   }
-  .btn:hover { background: #334155; border-color: #475569; }
-  .btn.active { background: #0369a1; border-color: #38bdf8; color: #fff; }
-  .btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 600; }
-  .btn.primary:hover { background: #0369a1; }
+  .btn:hover { background: var(--panel-2); border-color: var(--accent); color: var(--accent); }
+  .btn.active { background: #1677ff; border-color: #1677ff; color: #ffffff; }
+  .btn.active:hover { background: #0958d9; color: #ffffff; }
+  .btn.primary { background: #1677ff; border-color: #1677ff; color: #ffffff; font-weight: 600; }
+  .btn.primary:hover { background: #0958d9; }
+  .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
 
   /* 主体双栏 */
   .main { display: flex; flex: 1; min-height: 0; }
   .sidebar {
-    width: 390px; min-width: 320px; max-width: 46vw;
-    background: var(--panel); border-right: 1px solid var(--border);
+    width: 392px; min-width: 320px; max-width: 44vw;
+    background: var(--bg); border-right: 1px solid var(--border);
     display: flex; flex-direction: column; min-height: 0;
   }
-  .tabs { display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .tabs { display: flex; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
   .tab {
-    flex: 1; padding: 10px 6px; text-align: center; font-size: 13px; font-weight: 600;
+    flex: 1; padding: 11px 6px; text-align: center; font-size: 13px; font-weight: 600;
     color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent;
     background: transparent; border-top: 0; border-left: 0; border-right: 0;
   }
   .tab:hover { color: var(--text); }
-  .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: rgba(56,189,248,0.06); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--accent-soft); }
   .tab-pane { flex: 1; overflow-y: auto; padding: 12px; display: none; }
   .tab-pane.active { display: block; }
 
   /* 卡片与列表 */
   .section-title {
     font-size: 12px; font-weight: 700; color: var(--accent); text-transform: uppercase;
-    letter-spacing: 0.4px; margin: 12px 0 6px; display: flex; align-items: center; justify-content: space-between;
+    letter-spacing: 0.4px; margin: 12px 0 7px; display: flex; align-items: center; justify-content: space-between;
   }
   .section-title:first-child { margin-top: 0; }
   .card {
-    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
-    padding: 9px 10px; margin-bottom: 8px; cursor: pointer; transition: border-color 0.12s, background 0.12s;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 11px; margin-bottom: 8px; cursor: pointer; box-shadow: var(--shadow);
+    transition: border-color 0.12s, box-shadow 0.12s, background 0.12s;
   }
-  .card:hover { border-color: #64748b; }
-  .card.selected { border-color: var(--accent); background: rgba(14,165,233,0.14); }
-  .card-head { display: flex; align-items: flex-start; gap: 7px; font-size: 13px; font-weight: 600; }
-  .card-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.45; }
+  .card:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(22, 119, 255, 0.12); }
+  .card.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+  .card-head { display: flex; align-items: flex-start; gap: 7px; font-size: 13px; font-weight: 600; color: var(--text); }
+  .card-sub { font-size: 11.5px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
   .mono { font-family: "Cascadia Code", "Consolas", monospace; }
+  .txt-red { color: var(--red); font-weight: 600; }
+  .txt-blue { color: var(--blue-txt); font-weight: 600; }
+  .txt-amber { color: var(--amber); font-weight: 600; }
+  .txt-green { color: var(--green); font-weight: 600; }
   .pill {
-    display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px;
-    background: rgba(148,163,184,0.15); color: #cbd5e1; margin: 2px 4px 2px 0;
+    display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600;
+    background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); margin: 2px 4px 2px 0;
   }
-  .pill.pwr { background: rgba(245,158,11,0.18); color: #fcd34d; }
-  .pill.p0 { background: rgba(239,68,68,0.22); color: #fca5a5; }
-  .pill.p1 { background: rgba(245,158,11,0.22); color: #fde68a; }
-  .pill.role { background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .pill.pwr { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+  .pill.p0 { background: #fef2f2; color: #dc2626; border-color: #fecaca; }
+  .pill.p1 { background: #fffbeb; color: #d97706; border-color: #fde68a; }
+  .pill.role { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+  body.dark .pill.pwr { background: rgba(245,158,11,0.18); color: #fcd34d; border-color: rgba(245,158,11,0.35); }
+  body.dark .pill.p0 { background: rgba(239,68,68,0.22); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
+  body.dark .pill.p1 { background: rgba(245,158,11,0.22); color: #fde68a; border-color: rgba(245,158,11,0.4); }
+  body.dark .pill.role { background: rgba(56,189,248,0.16); color: #7dd3fc; border-color: rgba(56,189,248,0.35); }
 
   .search-row { display: flex; gap: 6px; margin-bottom: 8px; }
   .search-input {
-    flex: 1; background: #0f172a; color: var(--text); border: 1px solid var(--border);
+    flex: 1; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong);
     border-radius: 6px; padding: 7px 10px; font-size: 13px; outline: none;
   }
-  .search-input:focus { border-color: var(--accent); }
+  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
   .chip-wrap { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
   .chip {
-    font-size: 11.5px; padding: 3px 8px; border-radius: 999px; cursor: pointer;
-    background: #0f172a; border: 1px solid #334155; color: #cbd5e1;
+    font-size: 11.5px; padding: 3px 9px; border-radius: 999px; cursor: pointer;
+    background: var(--panel); border: 1px solid var(--border-strong); color: var(--muted);
   }
-  .chip:hover { border-color: var(--accent); color: #fff; }
+  .chip:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 
   .suspect-item {
     display: flex; gap: 8px; align-items: flex-start;
-    padding: 7px 8px; border-radius: 6px; background: #0f172a; border: 1px solid #263246;
-    margin-bottom: 6px; cursor: pointer;
+    padding: 8px 9px; border-radius: 7px; background: var(--panel); border: 1px solid var(--border);
+    margin-bottom: 6px; cursor: pointer; box-shadow: var(--shadow);
   }
   .suspect-item:hover { border-color: var(--amber); }
   .rank-dot {
-    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
-    background: var(--amber); color: #0b1120; font-weight: 800; font-size: 11px;
+    width: 21px; height: 21px; border-radius: 50%; flex-shrink: 0;
+    background: #f59e0b; color: #ffffff; font-weight: 800; font-size: 11px;
     display: flex; align-items: center; justify-content: center; margin-top: 1px;
   }
-  .step-list { margin: 4px 0 0; padding-left: 18px; font-size: 12px; color: #cbd5e1; line-height: 1.55; }
+  .step-list { margin: 4px 0 0; padding-left: 18px; font-size: 12px; color: var(--text); line-height: 1.6; }
   .step-list li { margin-bottom: 4px; }
 
-  /* 右侧画布区域 */
+  /* 右侧嘉立创专业版经典纯黑高对比 PCB 画布 */
   .canvas-wrap {
     flex: 1; position: relative; overflow: hidden;
-    background: radial-gradient(circle at 50% 50%, #111c33 0%, #070c17 100%);
+    background: #000000;
     user-select: none;
   }
   svg#pcb-svg { width: 100%; height: 100%; display: block; cursor: grab; }
   svg#pcb-svg.panning { cursor: grabbing; }
 
-  /* 浮层 HUD 与图例 */
+  /* 浮层 HUD 与嘉立创风格图层图例 */
   .hud-banner {
     position: absolute; top: 10px; left: 12px; right: 12px; pointer-events: none;
     display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
   }
   .active-banner {
-    pointer-events: auto; background: rgba(15,23,42,0.9); border: 1px solid #38bdf8;
-    border-radius: 8px; padding: 7px 11px; font-size: 12px; max-width: 560px;
-    backdrop-filter: blur(6px); display: none;
+    pointer-events: auto; background: rgba(15, 23, 42, 0.92); color: #f8fafc; border: 1px solid #00e5ff;
+    border-radius: 8px; padding: 8px 12px; font-size: 12px; max-width: 560px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5); backdrop-filter: blur(6px); display: none;
   }
   .active-banner.show { display: block; }
   .legend {
-    pointer-events: auto; background: rgba(15,23,42,0.86); border: 1px solid var(--border);
-    border-radius: 8px; padding: 6px 10px; font-size: 11px; color: var(--muted);
-    display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+    pointer-events: auto; background: rgba(18, 22, 30, 0.90); border: 1px solid #334155;
+    border-radius: 8px; padding: 6px 11px; font-size: 11.5px; color: #e2e8f0;
+    display: flex; gap: 11px; flex-wrap: wrap; align-items: center;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
   }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
   .tooltip {
     position: absolute; pointer-events: none; z-index: 20;
-    background: rgba(15,23,42,0.96); border: 1px solid var(--accent); color: var(--text);
+    background: rgba(15, 23, 42, 0.96); border: 1px solid #38bdf8; color: #f8fafc;
     border-radius: 7px; padding: 7px 10px; font-size: 12px; line-height: 1.5;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none; max-width: 280px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.55); display: none; max-width: 290px;
   }
   .bottom-status {
     position: absolute; bottom: 10px; left: 12px; right: 12px; pointer-events: none;
-    display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--muted);
+    display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: #cbd5e1;
   }
   .status-pill {
-    pointer-events: auto; background: rgba(15,23,42,0.88); border: 1px solid var(--border);
+    pointer-events: auto; background: rgba(18, 22, 30, 0.90); border: 1px solid #334155;
     padding: 4px 10px; border-radius: 6px;
   }
 
-  /* SVG 元素高亮态 */
-  .dimmed { opacity: 0.18 !important; }
-  .hl-trace { stroke: #38bdf8 !important; opacity: 1 !important; filter: drop-shadow(0 0 0.6px #38bdf8); }
-  .hl-pad { stroke: #ffffff !important; stroke-width: 0.18 !important; fill: #38bdf8 !important; opacity: 1 !important; }
-  .hl-comp-box { stroke: #f59e0b !important; stroke-width: 0.28 !important; fill: rgba(245,158,11,0.16) !important; opacity: 1 !important; }
-  .hl-comp-text { fill: #fde68a !important; font-weight: 800 !important; opacity: 1 !important; }
+  /* SVG 元素高亮态（嘉立创高对比选中发光） */
+  .dimmed { opacity: 0.24 !important; }
+  .hl-trace { stroke: #00f0ff !important; opacity: 1 !important; filter: drop-shadow(0 0 0.7px #00f0ff); }
+  .hl-pad { stroke: #ffffff !important; stroke-width: 0.20 !important; fill: #00f0ff !important; opacity: 1 !important; }
+  .hl-comp-box { stroke: #ffe600 !important; stroke-width: 0.30 !important; fill: rgba(255, 230, 0, 0.14) !important; opacity: 1 !important; }
+  .hl-comp-text { fill: #fff59d !important; font-weight: 800 !important; opacity: 1 !important; }
   @keyframes pulseRing {
-    0% { transform: scale(1); opacity: 0.95; }
-    70% { transform: scale(1.65); opacity: 0.15; }
-    100% { transform: scale(1); opacity: 0.95; }
+    0% { transform: scale(1); opacity: 0.98; }
+    70% { transform: scale(1.65); opacity: 0.18; }
+    100% { transform: scale(1); opacity: 0.98; }
   }
   .pulse { transform-box: fill-box; transform-origin: center; animation: pulseRing 1.5s infinite ease-in-out; }
 </style>
@@ -442,11 +481,12 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="badges" id="audit-badges"></div>
     </div>
     <div class="toolbar-controls">
-      <button class="btn active" id="toggle-top" title="切换顶层走线">顶层走线</button>
-      <button class="btn active" id="toggle-bot" title="切换底层走线">底层走线</button>
-      <button class="btn active" id="toggle-silk" title="切换器件丝印位号">丝印位号</button>
+      <button class="btn active" id="toggle-top" title="切换顶层走线"><i class="sw" style="background:#ff3b30"></i>顶层 Top</button>
+      <button class="btn active" id="toggle-bot" title="切换底层走线"><i class="sw" style="background:#2979ff"></i>底层 Bot</button>
+      <button class="btn active" id="toggle-silk" title="切换器件丝印位号"><i class="sw" style="background:#f8fafc;border:1px solid #94a3b8"></i>丝印 Silk</button>
       <button class="btn" id="btn-fit" title="快捷键 F">适配板框</button>
       <button class="btn" id="btn-clear" title="快捷键 Esc">清除高亮</button>
+      <button class="btn" id="btn-theme" title="切换嘉立创亮色/深色主题">深色模式</button>
     </div>
   </header>
 
@@ -466,12 +506,12 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="hud-banner">
         <div class="active-banner" id="active-banner"></div>
         <div class="legend">
-          <span><i class="dot" style="background:#ef4444"></i>顶层</span>
-          <span><i class="dot" style="background:#3b82f6"></i>底层</span>
-          <span><i class="dot" style="background:#22c55e"></i>通孔</span>
-          <span><i class="dot" style="background:#f43f5e"></i>红表笔测点</span>
-          <span><i class="dot" style="background:#38bdf8"></i>黑表笔 GND</span>
-          <span><i class="dot" style="background:#f59e0b"></i>嫌疑器件</span>
+          <span><i class="dot" style="background:#ff3b30"></i>顶层 TopLayer</span>
+          <span><i class="dot" style="background:#2979ff"></i>底层 BottomLayer</span>
+          <span><i class="dot" style="background:#d6e2ee;border:1px solid #22c55e"></i>多层通孔 Multi</span>
+          <span><i class="dot" style="background:#ff2ed1"></i>板框 Outline</span>
+          <span><i class="dot" style="background:#ff3366"></i>红表笔</span>
+          <span><i class="dot" style="background:#00e5ff"></i>黑表笔 GND</span>
         </div>
       </div>
       <svg id="pcb-svg" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -548,50 +588,51 @@ function initSvgBoard() {
   const gSilk = elSvg("g", { id: "layer-silk" });
   const gOverlay = elSvg("g", { id: "layer-overlay" });
 
-  // 基板轮廓与 5mm 辅助网格
+  // 嘉立创专业版经典高对比纯黑基板 + 精细 CAD 网格 + 亮品红板框（BoardOutline）
+  const gridStep = Math.max(m.width_mm, m.height_mm) > 150 ? 10 : 5;
   gBoard.appendChild(elSvg("rect", {
     x: m.min_x, y: m.min_y, width: m.width_mm, height: m.height_mm,
-    rx: 0.6, fill: "#0c2219", stroke: "#eab308", "stroke-width": 0.35
+    rx: 0.4, fill: "#07090e", stroke: "#ff2ed1", "stroke-width": 0.40
   }));
-  const gridStep = Math.max(m.width_mm, m.height_mm) > 150 ? 10 : 5;
   for (let gx = Math.ceil(m.min_x / gridStep) * gridStep; gx < m.max_x; gx += gridStep) {
     gBoard.appendChild(elSvg("line", {
       x1: gx, y1: m.min_y, x2: gx, y2: m.max_y,
-      stroke: "rgba(148,163,184,0.08)", "stroke-width": 0.12
+      stroke: "rgba(148,163,184,0.13)", "stroke-width": 0.10
     }));
   }
   for (let gy = Math.ceil(m.min_y / gridStep) * gridStep; gy < m.max_y; gy += gridStep) {
     gBoard.appendChild(elSvg("line", {
       x1: m.min_x, y1: gy, x2: m.max_x, y2: gy,
-      stroke: "rgba(148,163,184,0.08)", "stroke-width": 0.12
+      stroke: "rgba(148,163,184,0.13)", "stroke-width": 0.10
     }));
   }
 
-  // 走线
+  // 走线（高饱和嘉立创专业版顶红 #FF3B30 / 底蓝 #2979FF / 内层品紫 #D946EF）
   for (const t of DATA.traces) {
-    const color = t.layer_id === 1 ? "#dc2626" : t.layer_id === 2 ? "#2563eb" : "#9333ea";
+    const color = t.layer_id === 1 ? "#ff3b30" : t.layer_id === 2 ? "#2979ff" : "#d946ef";
     const line = elSvg("line", {
       x1: t.x1, y1: t.y1, x2: t.x2, y2: t.y2,
-      stroke: color, "stroke-width": Math.max(t.w, 0.18), "stroke-linecap": "round",
-      opacity: 0.72, "data-net": t.net || "", class: "pcb-trace"
+      stroke: color, "stroke-width": Math.max(t.w, 0.22), "stroke-linecap": "round",
+      opacity: 0.94, "data-net": t.net || "", class: "pcb-trace"
     });
     if (t.layer_id === 1) gTop.appendChild(line);
     else if (t.layer_id === 2) gBot.appendChild(line);
     else gInner.appendChild(line);
   }
 
-  // 过孔
+  // 过孔（亮银镀铜外环 + 锐利钻孔）
   for (const v of DATA.vias) {
     const grp = elSvg("g", { class: "pcb-via", "data-net": v.net || "" });
-    grp.appendChild(elSvg("circle", { cx: v.sx, cy: v.sy, r: v.d / 2, fill: "#94a3b8", opacity: 0.85 }));
-    grp.appendChild(elSvg("circle", { cx: v.sx, cy: v.sy, r: v.hole / 2, fill: "#0b1120" }));
+    grp.appendChild(elSvg("circle", { cx: v.sx, cy: v.sy, r: v.d / 2, fill: "#cbd5e1", opacity: 0.95 }));
+    grp.appendChild(elSvg("circle", { cx: v.sx, cy: v.sy, r: v.hole / 2, fill: "#000000" }));
     gVias.appendChild(grp);
   }
 
-  // 焊盘
+  // 焊盘（嘉立创专业版经典：顶层贴片亮红 #FF453A / 底层贴片亮蓝 #389BFF / 多层通孔亮银绿环 #D6E2EE）
   for (const p of DATA.pads) {
     const isTht = p.hole > 0 || p.layer_id === 12;
-    const fill = !p.plated ? "#64748b" : isTht ? "#22c55e" : (p.layer_id === 2 ? "#38bdf8" : "#f59e0b");
+    const fill = !p.plated ? "#94a3b8" : isTht ? "#d6e2ee" : (p.layer_id === 2 ? "#389bff" : "#ff453a");
+    const strokeCol = !p.plated ? "#475569" : isTht ? "#22c55e" : (p.layer_id === 2 ? "#93c5fd" : "#ff9e99");
     const grp = elSvg("g", {
       class: "pcb-pad-group",
       "data-net": p.net || "",
@@ -603,13 +644,13 @@ function initSvgBoard() {
     if (isTht && Math.abs(p.w - p.h) < 0.25) {
       shape = elSvg("circle", {
         cx: p.sx, cy: p.sy, r: Math.max(p.w, p.h) / 2,
-        fill, stroke: "#0b1120", "stroke-width": 0.06, opacity: 0.9, class: "pcb-pad"
+        fill, stroke: strokeCol, "stroke-width": 0.14, opacity: 0.98, class: "pcb-pad"
       });
     } else {
       const attrs = {
         x: p.sx - p.w / 2, y: p.sy - p.h / 2, width: p.w, height: p.h,
-        rx: Math.min(p.w, p.h) * 0.18,
-        fill, stroke: "#0b1120", "stroke-width": 0.06, opacity: 0.9, class: "pcb-pad"
+        rx: Math.min(p.w, p.h) * 0.16,
+        fill, stroke: strokeCol, "stroke-width": 0.08, opacity: 0.96, class: "pcb-pad"
       };
       if (p.angle && Math.abs(p.angle) > 0.1) {
         attrs.transform = `rotate(${p.angle} ${p.sx} ${p.sy})`;
@@ -618,7 +659,7 @@ function initSvgBoard() {
     }
     grp.appendChild(shape);
     if (p.hole > 0.05) {
-      grp.appendChild(elSvg("circle", { cx: p.sx, cy: p.sy, r: p.hole / 2, fill: "#070c17" }));
+      grp.appendChild(elSvg("circle", { cx: p.sx, cy: p.sy, r: p.hole / 2, fill: "#000000" }));
     }
 
     grp.addEventListener("mouseenter", (ev) => showTooltip(ev, formatPadTooltip(p)));
@@ -639,20 +680,21 @@ function initSvgBoard() {
     gPads.appendChild(grp);
   }
 
-  // 器件丝印框与位号
+  // 器件丝印框与位号（嘉立创经典高对比亮黄白顶层丝印 #FFF9C4 / #FFFFFF）
   for (const c of DATA.components) {
     const [bx, by, bw, bh] = c.box;
     const grp = elSvg("g", { class: "pcb-comp", "data-des": c.designator });
+    const silkCol = c.layer_id === 2 ? "#7dd3fc" : "#fff9c4";
     const rect = elSvg("rect", {
-      x: bx, y: by, width: bw, height: bh, rx: 0.25,
-      fill: "rgba(148,163,184,0.04)", stroke: "rgba(226,232,240,0.38)",
-      "stroke-width": 0.14, "stroke-dasharray": c.layer_id === 2 ? "0.4,0.3" : "",
-      class: "pcb-comp-box", "data-des": c.designator
+      x: bx, y: by, width: bw, height: bh, rx: 0.22,
+      fill: "rgba(255,255,255,0.03)", stroke: silkCol,
+      "stroke-width": 0.16, "stroke-dasharray": c.layer_id === 2 ? "0.4,0.3" : "",
+      opacity: 0.85, class: "pcb-comp-box", "data-des": c.designator
     });
-    const fontSize = Math.max(0.85, Math.min(2.0, Math.min(bw, bh) * 0.42));
+    const fontSize = Math.max(0.9, Math.min(2.1, Math.min(bw, bh) * 0.42));
     const txt = elSvg("text", {
       x: c.sx, y: c.sy + fontSize * 0.34, "text-anchor": "middle",
-      fill: "#cbd5e1", "font-size": fontSize, "font-family": "Consolas, monospace",
+      fill: "#ffffff", "font-size": fontSize, "font-weight": "700", "font-family": "Consolas, monospace",
       "pointer-events": "none", class: "pcb-comp-text", "data-des": c.designator
     });
     txt.textContent = c.designator;
@@ -881,12 +923,12 @@ function renderPlanTab() {
       <div class="card plan-s0" data-step="${esc(s.step_id)}" data-net="${esc(s.net)}">
         <div class="card-head">
           <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" />
-          <span><span class="mono" style="color:#f43f5e">${esc(s.step_id)}</span> ${esc(s.net)} 对地短路检查</span>
+          <span><span class="mono txt-red">${esc(s.step_id)}</span> ${esc(s.net)} 对地短路检查</span>
         </div>
         <div class="card-sub">
-          红表笔：<span class="mono" style="color:#fca5a5">${esc(s.probe_target)}</span><br/>
-          黑表笔：<span class="mono" style="color:#7dd3fc">${esc(s.gnd_reference)}</span>
-          ${topSus ? `<br/>若短路优先查：<span class="mono" style="color:#fcd34d">${esc(topSus)}</span>` : ""}
+          红表笔：<span class="mono txt-red">${esc(s.probe_target)}</span><br/>
+          黑表笔：<span class="mono txt-blue">${esc(s.gnd_reference)}</span>
+          ${topSus ? `<br/>若短路优先查：<span class="mono txt-amber">${esc(topSus)}</span>` : ""}
         </div>
       </div>`;
   }
@@ -897,7 +939,7 @@ function renderPlanTab() {
       <div class="card plan-s1" data-step="${esc(s.step_id)}" data-net="${esc(s.net)}">
         <div class="card-head">
           <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" />
-          <span><span class="mono" style="color:#22c55e">${esc(s.step_id)}</span> ${esc(s.net)} 预期 ${esc(s.expected_voltage)}</span>
+          <span><span class="mono txt-green">${esc(s.step_id)}</span> ${esc(s.net)} 预期 ${esc(s.expected_voltage)}</span>
         </div>
         <div class="card-sub">测点：<span class="mono">${esc(s.probe_target)}</span></div>
       </div>`;
@@ -910,7 +952,7 @@ function renderPlanTab() {
         <div class="card plan-s2" data-step="${esc(s.step_id)}">
           <div class="card-head">
             <input type="checkbox" class="step-chk" data-id="${esc(s.step_id)}" />
-            <span><span class="mono" style="color:#38bdf8">${esc(s.step_id)}</span> ${esc(s.topic)}</span>
+            <span><span class="mono txt-blue">${esc(s.step_id)}</span> ${esc(s.topic)}</span>
           </div>
           <div class="card-sub">${esc(s.action)}<br/><span class="mono">${esc(s.targets.join(", "))}</span></div>
         </div>`;
@@ -1314,6 +1356,13 @@ function initInteractions() {
     applyViewBox();
   });
   document.getElementById("btn-clear").addEventListener("click", clearHighlight);
+  const themeBtn = document.getElementById("btn-theme");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.body.classList.toggle("dark");
+      themeBtn.textContent = isDark ? "浅色模式" : "深色模式";
+    });
+  }
 
   const svg = document.getElementById("pcb-svg");
   function screenToSvg(clientX, clientY) {

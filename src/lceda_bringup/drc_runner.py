@@ -36,16 +36,17 @@ _DEFAULT_BINARY_CANDIDATES = (
 
 
 def find_lceda_binary(explicit_path: Optional[str | Path] = None) -> Optional[Path]:
-    """按优先级查找本机 `lceda-pro` 可执行文件：显式参数 → 环境变量 → PATH → 常见安装路径。"""
-    candidates: List[str] = []
+    """按优先级查找本机 `lceda-pro` 可执行文件：显式参数 → 环境变量 → PATH → 常见安装路径。
+
+    若显式传入了 `explicit_path` 但该文件不存在，则严格按 Fail-Closed 返回 None，不静默回退至其他路径。
+    """
     if explicit_path:
-        candidates.append(str(explicit_path))
+        p = Path(str(explicit_path))
+        return p if p.is_file() else None
+
     env_bin = os.environ.get("LCEDA_PRO_BIN", "").strip()
     if env_bin:
-        candidates.append(env_bin)
-
-    for item in candidates:
-        p = Path(item)
+        p = Path(env_bin)
         if p.is_file():
             return p
 

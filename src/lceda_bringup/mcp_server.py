@@ -1,6 +1,6 @@
 """标准 MCP Server（Model Context Protocol over JSON-RPC 2.0 Stdio，零第三方依赖）。
 
-可直接挂载至 Antigravity、Claude Code、Cursor、WorkBuddy 等主流 AI 宿主，暴露 7 个确定性硬件工程工具：
+可直接挂载至 Antigravity、Claude Code、Cursor、WorkBuddy 等主流 AI 宿主，暴露 8 个确定性硬件工程工具：
 - `lceda_inspect`          ：工程概况与自动电源树
 - `lceda_audit`            ：打样/上电前电路防呆与 5 大通信接口体检
 - `lceda_plan`             ：3 阶段防冒烟上电点测工单（Markdown / JSON）
@@ -8,6 +8,7 @@
 - `lceda_dft_analyze`      ：DFT 可测性物理间隙评估与针床覆盖率评分
 - `lceda_generate_fixture` ：1:1 Pogo-Pin 针床测试底板 `.eprj3` 自动生成与零偏移自检
 - `lceda_run_drc`          ：调用本机 `lceda-pro` CLI 执行原生严格 DRC 门禁（Fail-Closed）
+- `lceda_eda_focus`        ：联动嘉立创专业版原生画布净化图层、高亮网络、定位器件并可选导出 PNG/3D 模型
 
 兼容标准换行分隔 JSON-RPC（MCP stdio 规范）及 `Content-Length` 帧头协议。
 """
@@ -25,6 +26,7 @@ from .circuit_audit import discover_power_tree, run_circuit_audit
 from .dft_fixture import analyze_dft_accessibility, generate_pogo_fixture_eprj3
 from .drc_runner import run_native_drc
 from .fault_tracer import render_trace_markdown, trace_fault
+from .live_eda import run_live_focus
 from .project_loader import load_project
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -124,6 +126,28 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             "required": ["project_path"],
         },
     },
+    {
+        "name": "lceda_eda_focus",
+        "description": "联动本机嘉立创专业版原生画布：自动隐藏辅助层、高亮故障网络、选中并缩放定位嫌疑器件，并可选导出高清 PNG 渲染快照或真实 3D 模型（.obj / .step）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string", "description": ".eprj3 / .eprj2 / .eprj / .epro2 工程路径"},
+                "pcb_name": {"type": "string", "description": "可选目标 PCB 文件名"},
+                "symptom": {"type": "string", "description": "可选自然语言故障现象（自动运行网表反查填充高亮网络与嫌疑位号）"},
+                "nets": {"type": "array", "items": {"type": "string"}, "description": "显式高亮的网络名列表"},
+                "designators": {"type": "array", "items": {"type": "string"}, "description": "显式选中聚焦的器件位号列表"},
+                "declutter_layers": {"type": "boolean", "description": "是否自动隐藏 3D 外壳/机械等辅助图层（默认 true）"},
+                "zoom_mode": {"type": "string", "enum": ["overview", "focus"], "description": "缩放模式（默认 overview）"},
+                "snapshot_path": {"type": "string", "description": "可选导出原生渲染 PNG 快照路径"},
+                "export_3d_path": {"type": "string", "description": "可选导出真实 3D 模型文件路径"},
+                "export_3d_format": {"type": "string", "enum": ["obj", "step"], "description": "导出 3D 模型格式（默认 obj）"},
+                "keep_open": {"type": "boolean", "description": "是否保留 GUI 窗口供人工继续操作（默认 false）"},
+                "lceda_bin": {"type": "string", "description": "可选显式指定 lceda-pro 可执行文件路径"},
+            },
+            "required": ["project_path"],
+        },
+    },
 ]
 
 
@@ -178,6 +202,23 @@ def _dispatch_tool(name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
                 lceda_bin=args.get("lceda_bin"),
             )
             return json.dumps(out, ensure_ascii=False, indent=2), not bool(out.get("passed"))
+
+        if name == "lceda_eda_focus":
+            out = run_live_focus(
+                args["project_path"],
+                symptom=args.get("symptom"),
+                nets=args.get("nets") or (),
+                designators=args.get("designators") or (),
+                pcb_name=args.get("pcb_name"),
+                declutter_layers=bool(args.get("declutter_layers", True)),
+                zoom_mode=str(args.get("zoom_mode", "overview")),
+                snapshot_path=args.get("snapshot_path"),
+                export_3d_path=args.get("export_3d_path"),
+                export_3d_format=str(args.get("export_3d_format", "obj")),
+                keep_open=bool(args.get("keep_open", False)),
+                lceda_bin=args.get("lceda_bin"),
+            )
+            return json.dumps(out, ensure_ascii=False, indent=2), not bool(out.get("ok"))
 
         return json.dumps({"error": f"未知工具: {name}"}, ensure_ascii=False), True
     except Exception as exc:

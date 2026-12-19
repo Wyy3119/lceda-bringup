@@ -21,7 +21,7 @@
 - 🧭 **故障现象反向链路追踪（`trace`）**：输入“3V3 短路”“3.3V 没电压”“I2C 无响应”“USB 无法识别”或任意位号/网名，沿电源树与网表自动反推上下游供电链路、推荐表笔坐标与按维修概率排序的嫌疑器件；
 - 🗺️ **交互式 2D 点测与排错网页看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词即可实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；
 - 📐 **DFT 可测性间隙求解 & 1:1 针床底板 `.eprj3` 生成（`dft` / `fixture`）**：计算所有关键电源/通信测点的边缘铜隙与中心距，自动避开细脚与探针碰撞，1:1 生成零偏移 Pogo-Pin 测试架底板 `.eprj3` 工程与引脚映射表并执行回读闭环自检；
-- 🤖 **原生 CLI 门禁 + 标准 MCP Server + 多模型兼容（`doctor` / `drc` / `gate` / `mcp` / `explain`）**：直接联动本机嘉立创专业版 `lceda-pro` CLI 执行无头严格 DRC（Fail-Closed）；内置标准 Stdio MCP Server（7 工具）与 `SKILL.md`，支持 Google Gemini、智谱 GLM、阿里通义千问与 DeepSeek 统一接口实测。
+- 🤖 **原生画布联动 + CLI 门禁 + 标准 MCP Server + 多模型兼容（`doctor` / `drc` / `gate` / `live` / `mcp` / `explain`）**：直接联动本机嘉立创专业版 `lceda-pro` CLI 执行无头严格 DRC（Fail-Closed），支持自动隐藏 3D 外壳/机械等辅助层、原生高亮故障网络、选中并缩放定位嫌疑器件、导出高清画布 PNG 与真实 3D `.obj`/`.step` 模型；内置标准 Stdio MCP Server（8 工具）与 `SKILL.md`，支持 Google Gemini、智谱 GLM、阿里通义千问与 DeepSeek 统一接口实测。
 
 ---
 
@@ -37,7 +37,8 @@ lceda-bringup/
 │   ├── board_viewer.py     # 零依赖交互式 2D PCB 点测与故障高亮网页生成器
 │   ├── dft_fixture.py      # DFT 物理间隙求解器 + 1:1 Pogo-Pin 测试底板 .eprj3 生成器
 │   ├── drc_runner.py       # 嘉立创 lceda-pro CLI 原生无头严格 DRC 门禁封装（Fail-Closed）
-│   ├── mcp_server.py       # 标准 JSON-RPC 2.0 Stdio MCP Server（7 工具）
+│   ├── live_eda.py         # 嘉立创原生画布联动（净化图层/高亮网络/器件定位/导出 PNG 与 3D）
+│   ├── mcp_server.py       # 标准 JSON-RPC 2.0 Stdio MCP Server（8 工具）
 │   ├── llm_client.py       # 零依赖多模型厂商适配器（Gemini / GLM / Qwen / DeepSeek）
 │   └── cli.py              # 统一命令行入口 `lceda-bringup`
 ├── SKILL.md                # AI Coding Agent 即装即用技能定义文件
@@ -49,7 +50,7 @@ lceda-bringup/
 │   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
 │   ├── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
 │   └── benchmark_models.py    # 多模型厂商（Gemini/GLM/Qwen/DeepSeek）同任务兼容评测脚本
-├── tests/                  # 自动化单元测试（21/21 unittest）
+├── tests/                  # 自动化单元测试（25/25 unittest）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
 ```
@@ -65,7 +66,7 @@ lceda-bringup/
 git clone https://github.com/Wyy3119/lceda-bringup.git
 cd lceda-bringup
 
-# 2. 运行全部单元测试（21/21 通过）
+# 2. 运行全部单元测试（25/25 通过）
 python -m unittest discover -s tests -v
 
 # 2.5 一键批跑仓库内置 3 套公开 .eprj3 案例（产出工单/反查报告/2D 看板/1:1 针床 .eprj3）
@@ -87,11 +88,12 @@ PYTHONPATH=src python -m lceda_bringup view <path/to/project.eprj3> --symptom "3
 PYTHONPATH=src python -m lceda_bringup dft <path/to/project.eprj3>
 PYTHONPATH=src python -m lceda_bringup fixture <path/to/project.eprj3> -o ./fixture_out
 
-# 8. 本机嘉立创专业版原生严格 DRC 门禁与联合门禁（Fail-Closed）
+# 8. 本机嘉立创专业版原生严格 DRC 门禁、联合门禁与真实画布联动（Fail-Closed）
 PYTHONPATH=src python -m lceda_bringup doctor
 PYTHONPATH=src python -m lceda_bringup gate <path/to/project.eprj3>
+PYTHONPATH=src python -m lceda_bringup live <path/to/project.eprj3> --symptom "3V3 短路" --zoom focus --snapshot live.png
 
-# 9. 作为标准 MCP Server 挂载至 AI 宿主（JSON-RPC 2.0 Stdio）
+# 9. 作为标准 MCP Server 挂载至 AI 宿主（JSON-RPC 2.0 Stdio，8 工具）
 PYTHONPATH=src python -m lceda_bringup mcp
 ```
 

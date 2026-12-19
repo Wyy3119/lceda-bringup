@@ -43,7 +43,11 @@ PYTHONPATH=src python -m lceda_bringup doctor
 PYTHONPATH=src python -m lceda_bringup drc <project_path>
 PYTHONPATH=src python -m lceda_bringup gate <project_path>
 
-# 8. 作为标准 MCP Server 挂载至 AI 宿主（JSON-RPC 2.0 Stdio）
+# 8. 直接联动本机嘉立创专业版原生画布（净化图层、高亮网络、定位器件、导出 PNG / 3D .obj）
+PYTHONPATH=src python -m lceda_bringup live <project_path> --symptom "3V3 短路" --zoom focus --snapshot live.png
+# 加 --keep-open 可保留嘉立创可视化窗口供人工继续点测
+
+# 9. 作为标准 MCP Server 挂载至 AI 宿主（JSON-RPC 2.0 Stdio，暴露 8 个工具）
 PYTHONPATH=src python -m lceda_bringup mcp
 ```
 
