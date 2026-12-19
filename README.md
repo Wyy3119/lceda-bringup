@@ -63,7 +63,7 @@ lceda-bringup/
 │   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
 │   ├── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
 │   └── benchmark_models.py    # 多模型厂商（10 家厂商）同任务兼容评测脚本
-├── tests/                  # 自动化单元测试（25/25 unittest）
+├── tests/                  # 自动化单元测试（26/26 unittest）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
 ```
@@ -79,7 +79,7 @@ lceda-bringup/
 git clone https://github.com/Wyy3119/lceda-bringup.git
 cd lceda-bringup
 
-# 2. 运行全部单元测试（25/25 通过）
+# 2. 运行全部单元测试（26/26 通过）
 python -m unittest discover -s tests -v
 
 # 2.5 一键批跑仓库内置 3 套公开 .eprj3 案例（产出工单/反查报告/2D 看板/1:1 针床 .eprj3）
@@ -154,7 +154,7 @@ PYTHONPATH=src python -m lceda_bringup mcp
 - **M1（✅ 已完成）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
 - **M2（✅ 已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`；
 - **M3（✅ 已完成并经真机实测）**：`lceda-pro` CLI 原生严格 DRC 门禁（`drc_runner.py`）+ DFT 物理间隙求解与 1:1 Pogo-Pin 针床 `.eprj3` 生成器（`dft_fixture.py`）+ 标准 Stdio MCP Server（`mcp_server.py`）+ 多厂商模型适配（`llm_client.py`）；
-- **M4（✅ 已完成并发布演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固、**10 家大模型厂商同任务全绿实测**及 `v0.5.0` 原生画布联动与 3D 导出（25/25 单测通过）；1080p 演示视频已公开发布于[抖音](https://www.douyin.com/video/7720880205228707098)。
+- **M4（✅ 已完成并发布演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 4 块公开/官方复杂板跨工程盲测（含 133 器件电机控制板 `468 ms` 全链路闭环，详情见 [docs/benchmarks/public_blind_test_report.md](docs/benchmarks/public_blind_test_report.md)）、**10 家大模型厂商同任务全绿实测**及 `v0.6.0` 闭环调试台与 GitHub Actions CI（26/26 单测通过）；1080p 演示视频已公开发布于[抖音](https://www.douyin.com/video/7720880205228707098)。
 
 ---
 

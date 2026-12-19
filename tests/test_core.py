@@ -167,6 +167,19 @@ class TestLcedaBringupCore(unittest.TestCase):
             self.assertIn("Stage 1：限流上电逐级测电压", md)
             self.assertIn("AMS1117-3.3", md)
 
+    def test_zip_wrapped_epcb2_inside_eprj3(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as td:
+            eprj = _make_sample_eprj3_dir(Path(td))
+            root = eprj.parent if eprj.is_file() else eprj
+            epcb = next(root.rglob("*.epcb2"))
+            raw_jsonl = epcb.read_bytes()
+            with zipfile.ZipFile(epcb, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("ProDoc_inner.epru", raw_jsonl)
+            proj = load_project(eprj)
+            self.assertEqual(proj.parse_errors, 0)
+            self.assertEqual(len(proj.components), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

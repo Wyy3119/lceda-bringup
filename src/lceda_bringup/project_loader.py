@@ -99,8 +99,22 @@ def classify_component_role(
     return "other"
 
 
+def _read_pcb_from_zip(zip_path: Path, pcb_name: Optional[str] = None) -> Tuple[str, List[str]]:
+    """读取 ZIP 封装（.epro2/.zip 或 ZIP 容器化的 .epcb2）内的 PCB JSONL 文本行。"""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        members = sorted(
+            n for n in zf.namelist()
+            if not n.endswith("/") and Path(n).suffix.lower() in _PCB_SUFFIXES
+        )
+        if not members:
+            raise ValueError(f"压缩包 {zip_path} 中未找到 PCB 文件（.epcb2/.epru）")
+        chosen_name = _pick_pcb_candidate(members, pcb_name, label=str(zip_path))
+        lines = zf.read(chosen_name).decode("utf-8", errors="ignore").splitlines()
+        return Path(chosen_name).name, lines
+
+
 def _iter_pcb_source(path: Path, pcb_name: Optional[str] = None) -> Tuple[str, List[str]]:
-    """统一读取 .eprj3 目录、单个 .epcb2/.epru 文件或 .epro2/.zip 归档内的 PCB 文本行。"""
+    """统一读取 .eprj3 目录、单个 .epcb2/.epru 文件（含 ZIP 容器化 .epcb2）或 .epro2/.zip 归档内的 PCB 文本行。"""
     target = Path(path)
     if not target.exists():
         raise FileNotFoundError(f"找不到工程路径: {target}")
@@ -116,24 +130,19 @@ def _iter_pcb_source(path: Path, pcb_name: Optional[str] = None) -> Tuple[str, L
         if not pcb_files:
             raise ValueError(f"目录 {target} 中未找到 PCB 文件（.epcb2/.epru）")
         chosen = _pick_pcb_candidate(pcb_files, pcb_name, label=str(target))
+        if zipfile.is_zipfile(chosen):
+            return _read_pcb_from_zip(chosen)
         return chosen.name, chosen.read_text(encoding="utf-8", errors="ignore").splitlines()
 
-    # 情况 2：单个裸 PCB 文件
+    # 情况 2：单个裸 PCB 文件（亦兼容嘉立创 V4.1 导出的 ZIP 容器化 .epcb2）
     if target.suffix.lower() in _PCB_SUFFIXES:
+        if zipfile.is_zipfile(target):
+            return _read_pcb_from_zip(target, pcb_name=pcb_name)
         return target.name, target.read_text(encoding="utf-8", errors="ignore").splitlines()
 
     # 情况 3：.epro2 / .zip 归档包
     if zipfile.is_zipfile(target):
-        with zipfile.ZipFile(target, "r") as zf:
-            members = sorted(
-                n for n in zf.namelist()
-                if not n.endswith("/") and Path(n).suffix.lower() in _PCB_SUFFIXES
-            )
-            if not members:
-                raise ValueError(f"压缩包 {target} 中未找到 PCB 文件（.epcb2/.epru）")
-            chosen_name = _pick_pcb_candidate(members, pcb_name, label=str(target))
-            lines = zf.read(chosen_name).decode("utf-8", errors="ignore").splitlines()
-            return Path(chosen_name).name, lines
+        return _read_pcb_from_zip(target, pcb_name=pcb_name)
 
     raise ValueError(f"不支持的工程文件格式: {target}")
 
