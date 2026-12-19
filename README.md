@@ -1,6 +1,6 @@
 # LCEDA-Bringup — 嘉立创 `.eprj3` 硬件上电调试与电路防呆套件
 
-> **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议）
+> **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098)
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero-2EA44F?style=flat-square)](#快速开始)
@@ -135,7 +135,7 @@ PYTHONPATH=src python -m lceda_bringup mcp
 - **M1（✅ 已完成）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
 - **M2（✅ 已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`；
 - **M3（✅ 已完成并经真机实测）**：`lceda-pro` CLI 原生严格 DRC 门禁（`drc_runner.py`）+ DFT 物理间隙求解与 1:1 Pogo-Pin 针床 `.eprj3` 生成器（`dft_fixture.py`）+ 标准 Stdio MCP Server（`mcp_server.py`）+ 多厂商模型适配（`llm_client.py`）；
-- **M4（🟡 案例与 4 厂商实测已完成，待录演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固与 **Google Gemini / 智谱 GLM / 阿里通义千问 / DeepSeek 4 厂商同任务全绿实测**（21/21 单测通过）；下一步补录 60~90 秒操作演示视频完成终验。
+- **M4（✅ 已完成并发布演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固、**Google Gemini / 智谱 GLM / 阿里通义千问 / DeepSeek 4 厂商同任务全绿实测**及 `v0.5.0` 原生画布联动与 3D 导出（25/25 单测通过）；1080p 演示视频已公开发布于[抖音](https://www.douyin.com/video/7720880205228707098)。
 
 ---
 
