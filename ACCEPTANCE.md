@@ -12,12 +12,12 @@
 | **A4** | 故障现象反向链路追踪 | 输入如 `3V3 短路`、`3.3V 没电压`、`I2C 无响应`、`USB 无法识别` 或位号/网名，沿网表与电源树追踪关联器件与焊盘坐标并按维修优先级排序 | ✅ 已通过（M2） | `fault_tracer.py` + `tests/test_m2_viewer_and_tracer.py` 全通过；实板反查 `3V3 短路` 精准按 `C1→C11→C12→...→U4` 排序，反查 `3.3V 没电压` 完整溯源 `VBUS → F1 → +5V → U4 → +3V3` 与 `R3/R4(5.1kΩ)` |
 | **A5** | 交互式 2D 点测与排错网页看板 | 零依赖单文件 HTML/SVG，支持点击工单步骤或输入故障关键词在 PCB 板图上实时高亮目标焊盘、红黑表笔落点与嫌疑器件序号 | ✅ 已通过（M2 + V4 配色升级） | `board_viewer.py` + `lceda-bringup view` 升级为嘉立创专业版 V4 高对比配色与浅色工业工具栏（支持一键深色模式），离线支持缩放平移、图层开关、表笔避让标注与症状搜索 |
 | **A6** | `lceda-pro` CLI 原生 DRC 门禁与画布联动 | 封装本机 `lceda-pro` CLI（原生无头严格 DRC + 原生画布图层净化/网络高亮/器件缩放聚焦/PNG 与 3D `.obj` 导出），失败/缺失时 Fail-Closed 阻断 | ✅ 已通过（真机 V4.1.78 实测） | 本机 `lceda-pro.exe` V4.1.78 实弹通过：49 网络 `.epro2` 无头严格 DRC（`passed=true`）；`lceda-bringup live` 在 140 器件官方示例板实测净化辅助层、高亮 `3V3`/`IIC-SDA`、选中 `U1` 导出 `317 KB` 原生快照，并导出真实 `board_A_3d.obj`（17,200 顶点）/`board_B_3d.obj`（63,822 顶点） |
-| **A7** | 标准 MCP Server、DFT 针床底板与多模型对接 | 零依赖 JSON-RPC 2.0 Stdio MCP Server（8 工具）、DFT 间隙求解与 1:1 Pogo-Pin 测试底板 `.eprj3` 零偏移生成、多厂商大模型统一适配 | ✅ 已通过（真机 + 10 厂商在线实测） | 16 探针 1:1 针床 `.eprj3` 经真机 `lceda-pro.exe` V4.1.78 实弹打开原生渲染（`compCount=16 / padCount=24 / netCount=16 / drcPassed=true`，最大偏移 `0.00012 mm`）；10 家全球/国产模型厂商（Gemini/GLM/Qwen/DeepSeek/Spark/Hunyuan/Kimi/MiniMax/StepFun/MiMo）同任务实测全部 **4/4** 真实位号命中；全量 **25/25** 单测通过 |
-| **A8** | ≥ 3 个可公开复现的 `.eprj3` 案例与演示视频 | 仓库内置至少 3 套独立 `.eprj3` 测试案例，任一环境 `git clone` 后均可一键复现全部指标，并附操作演示视频 | ✅ 已通过（案例/4 厂商/视频全就绪） | `cases/` 已内置 3 套原创 V4.1 `.eprj3` 案例与一键复现脚本 `scripts/run_cases_demo.py`，经真机 `lceda-pro` 打开校验与 3 块官方示例板盲测加固；全量 **25/25** 单测通过；1080p 演示视频已公开发布：[抖音](https://www.douyin.com/video/7720880205228707098) |
+| **A7** | 标准 MCP Server、DFT 针床底板与多模型对接 | 零依赖 JSON-RPC 2.0 Stdio MCP Server（8 工具）、DFT 间隙求解与 1:1 Pogo-Pin 测试底板 `.eprj3` 零偏移生成、多厂商大模型统一适配 | ✅ 已通过（真机 + 10 厂商在线实测） | 16 探针 1:1 针床 `.eprj3` 经真机 `lceda-pro.exe` V4.1.78 实弹打开原生渲染（`compCount=16 / padCount=24 / netCount=16 / drcPassed=true`，最大偏移 `0.00012 mm`）；10 家全球/国产模型厂商（Gemini/GLM/Qwen/DeepSeek/Spark/Hunyuan/Kimi/MiniMax/StepFun/MiMo）同任务实测全部 **4/4** 真实位号命中；全量 **31/31** 单测通过 |
+| **A8** | ≥ 3 个可公开复现的 `.eprj3` 案例与演示视频 | 仓库内置至少 3 套独立 `.eprj3` 测试案例，任一环境 `git clone` 后均可一键复现全部指标，并附操作演示视频 | ✅ 已通过（案例/10 厂商/视频全就绪） | `cases/` 已内置 4 套原创 V4.1 `.eprj3` 案例与一键复现脚本 `scripts/run_cases_demo.py`，经真机 `lceda-pro` 打开校验与 9 块公开/官方工程盲测加固；全量 **31/31** 单测通过；1080p 演示视频已公开发布：[抖音](https://www.douyin.com/video/7720880205228707098) |
 
 ## 二、多模型厂商同任务兼容性实测记录（2026-12-18 ~ 2026-12-19，10/10 全通过）
 
-- **复现命令**：`PYTHONPATH=src python scripts/benchmark_models.py --providers gemini,zhipu,qwen,deepseek`
+- **复现命令**：`PYTHONPATH=src python scripts/benchmark_models.py --providers gemini,zhipu,qwen,deepseek,spark,hunyuan,kimi,minimax,stepfun,mimo`
 - **统一测试工程**：`cases/02_esp32_typec_pitfalls/esp32_typec_pitfalls.eprj3`
 - **统一故障任务**：`USB 无法识别`
 - **本地确定性引擎基准嫌疑位号**：`R1`, `J1`, `U1`, `U2`（均附带精确焊盘坐标、阻值与规则 ID `IF-04` / `PWR-01`）
