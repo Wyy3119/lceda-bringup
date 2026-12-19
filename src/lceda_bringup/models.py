@@ -135,10 +135,59 @@ class TraceSegment:
     start_mm: Tuple[float, float]
     end_mm: Tuple[float, float]
     width_mm: float
+    is_arc: bool = False
 
     @property
     def length_mm(self) -> float:
         return math.hypot(self.end_mm[0] - self.start_mm[0], self.end_mm[1] - self.start_mm[1])
+
+
+def _point_in_ring(x: float, y: float, ring: List[Tuple[float, float]]) -> bool:
+    """射线法判定点是否在单闭合多边形环内。"""
+    n = len(ring)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+@dataclass
+class CopperRegion:
+    """铺铜/填充区/禁布区多边形（rings_mm[0] 为外轮廓，其余为挖空孔洞，单位 mm）。"""
+
+    id: str
+    net: str
+    layer_id: int
+    kind: str  # "pour" | "poured" | "fill" | "prohibit"
+    rings_mm: List[List[Tuple[float, float]]] = field(default_factory=list)
+    bbox_mm: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    ring_bboxes: List[Tuple[float, float, float, float]] = field(default_factory=list, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.ring_bboxes = [
+            (min(p[0] for p in r), min(p[1] for p in r), max(p[0] for p in r), max(p[1] for p in r))
+            if r else (0.0, 0.0, -1.0, -1.0)
+            for r in self.rings_mm
+        ]
+
+    def contains_point(self, x: float, y: float) -> bool:
+        min_x, min_y, max_x, max_y = self.bbox_mm
+        if x < min_x or x > max_x or y < min_y or y > max_y:
+            return False
+        inside = False
+        for ring, (rx0, ry0, rx1, ry1) in zip(self.rings_mm, self.ring_bboxes):
+            if x < rx0 or x > rx1 or y < ry0 or y > ry1:
+                continue
+            if _point_in_ring(x, y, ring):
+                inside = not inside
+        return inside
 
 
 @dataclass
@@ -165,6 +214,10 @@ class BoardProject:
     pads: List[Pad] = field(default_factory=list)
     traces: List[TraceSegment] = field(default_factory=list)
     vias: List[Via] = field(default_factory=list)
+    copper_regions: List[CopperRegion] = field(default_factory=list)
+    stackup_order: List[int] = field(default_factory=list)
+    dielectric_configured: bool = False
+    outline_is_circle: bool = False
     parse_errors: int = 0
 
     def component_by_designator(self) -> Dict[str, Component]:
@@ -247,6 +300,9 @@ class BoardProject:
             "pad_count": len(self.pads),
             "trace_count": len(self.traces),
             "via_count": len(self.vias),
+            "copper_region_count": len(self.copper_regions),
+            "stackup_copper_layers": len(self.stackup_order),
+            "dielectric_configured": self.dielectric_configured,
             "net_count": len(self.all_nets()),
             "parse_errors": self.parse_errors,
         }

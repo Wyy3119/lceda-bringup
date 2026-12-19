@@ -1,0 +1,50 @@
+{
+  "name": "ai_highspeed_pitfalls",
+  "owner_uuid": "cf3e77014f4c4858906373b314a7d2f5",
+  "creator_uuid": "cf3e77014f4c4858906373b314a7d2f5",
+  "created_at": "2026-12-19 15:21:25",
+  "updated_at": "2026-12-19 15:21:25",
+  "modifier_uuid": "cf3e77014f4c4858906373b314a7d2f5",
+  "content": "LCEDA-Bringup 公开演示案例 04：模拟“传统 DRC 全过但高速/AI 布局全面翻车”（跨分割/缺回流地孔/远端去耦/3W串扰/直角/线宽突变/Stub/板边过近与细电源线）",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "",
+  "branch_uuid": "",
+  "pcb_count": 1,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "b0806263e9a2721d": {
+        "uuid": "b0806263e9a2721d",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {},
+    "sheets": {},
+    "pcbs": {
+      "ccc355e60e84b45c": {
+        "uuid": "ccc355e60e84b45c",
+        "title": "ai_highspeed_pitfalls",
+        "board": "b0806263e9a2721d",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1797664885071",
+        "updateTime": 1797664885071
+      }
+    },
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "cf3e77014f4c4858906373b314a7d2f5"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {}
+}

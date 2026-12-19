@@ -29,7 +29,7 @@
 
 **`lceda-bringup`** 直接以嘉立创 EDA 专业版 **`.eprj3` 工程目录**（同时兼容 `.epro2` 归档）与原生 **`lceda-pro` CLI** 为起点，零第三方 Python 依赖，提供从打样前体检到上电排错的完整工具链：
 
-- 🔍 **打样前电路与接口防呆体检（`audit`）**：自动识别电源树、5 大常用通信接口（UART / I2C / SPI / USB-C / CAN & RS485）、MCU 关键启动脚及测试点覆盖率；
+- 🔍 **打样前电路防呆 + 高速 SI/EMI/AI 盲区体检（`audit`）**：除电源树、5 大通信接口与 MCU 启动脚外，`v0.7.0` 新增 **`HS-01 ~ HS-08`** 纯几何高速审计（专治“AI 画板 DRC 通过但高频翻车”：`PCIe/DDI/HDMI/LAN/MIPI/DDR` 差分扩域、换层回流地孔、去耦物理距离、`3W` 串扰、直角/线宽突变、悬挂 `Stub`、参考地平面跨分割与板边安全边距/细电源线），可在 2D 看板一键标出全部高速风险位置；
 - ⚡ **一键生成上电防冒烟 Bring-up 点测工单（`plan`）**：自动生成分阶段实测清单（Stage 0 外观与断电蜂鸣档测短路 → Stage 1 上电测电源轨电压 → Stage 2 时钟与外设接口核对），并自动推荐每条电源轨最易下表笔的物理焊盘与坐标；
 - 🧭 **故障现象反向链路追踪（`trace`）**：输入“3V3 短路”“3.3V 没电压”“I2C 无响应”“USB 无法识别”或任意位号/网名，沿电源树与网表自动反推上下游供电链路、推荐表笔坐标与按维修概率排序的嫌疑器件；
 - 🗺️ **交互式 2D 点测与实测验收看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；**支持原地录入阻值/电压实测值（自动判定 `PASS / FAIL`，`FAIL` 一键跳转故障反查）、本地自动保存与一键导出 Markdown/JSON 调试报告**；
@@ -45,6 +45,7 @@ lceda-bringup/
 ├── src/lceda_bringup/
 │   ├── project_loader.py   # 零依赖 .eprj3 / .epcb2 / .epro2 工程解析与网表模型
 │   ├── circuit_audit.py    # 电源轨、5 大通信接口、MCU 启动脚与测试点体检引擎
+│   ├── highspeed_audit.py  # 高速 SI/EMI/PI 与 AI 画板盲区几何审计引擎（HS-01 ~ HS-08）
 │   ├── bringup_plan.py     # 分阶段上电防冒烟点测工单与最佳表笔焊盘推荐
 │   ├── fault_tracer.py     # 故障现象 → 电源树/网表嫌疑器件反向追踪引擎
 │   ├── board_viewer.py     # 零依赖交互式 2D PCB 点测与故障高亮网页生成器
@@ -63,7 +64,7 @@ lceda-bringup/
 │   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
 │   ├── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
 │   └── benchmark_models.py    # 多模型厂商（10 家厂商）同任务兼容评测脚本
-├── tests/                  # 自动化单元测试（28/28 unittest）
+├── tests/                  # 自动化单元测试（31/31 unittest）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
 ```
@@ -79,7 +80,7 @@ lceda-bringup/
 git clone https://github.com/Wyy3119/lceda-bringup.git
 cd lceda-bringup
 
-# 2. 运行全部单元测试（28/28 通过）
+# 2. 运行全部单元测试（31/31 通过）
 python -m unittest discover -s tests -v
 
 # 2.5 一键批跑仓库内置 3 套公开 .eprj3 案例（产出工单/反查报告/2D 看板/1:1 针床 .eprj3）

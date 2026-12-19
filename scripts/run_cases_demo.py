@@ -29,6 +29,7 @@ CASE_SYMPTOMS = {
     "stm32_sensor_node": "3V3 短路",
     "esp32_typec_pitfalls": "USB 无法识别",
     "industrial_can_rs485": "CAN/485 通信失败",
+    "ai_highspeed_pitfalls": "CLK_100M",
 }
 
 
@@ -45,8 +46,8 @@ def main() -> int:
         return 1
 
     print(f"LCEDA-Bringup 公开案例一键验收（共 {len(cases)} 套原生 .eprj3 工程）\n")
-    print(f"{'案例工程':<24} {'器件/焊盘/网络':<14} {'P0/P1':<8} {'DFT分':<7} {'针床探针/误差':<18} {'默认症状追踪'}")
-    print("-" * 96)
+    print(f"{'案例工程':<24} {'器件/焊盘/网络':<14} {'P0/P1(HS)':<12} {'DFT分':<7} {'针床探针/误差':<18} {'默认症状追踪'}")
+    print("-" * 100)
 
     all_ok = True
     for eprj in cases:
@@ -72,10 +73,11 @@ def main() -> int:
             all_ok = False
 
         scale = f"{len(proj.components)}/{len(proj.pads)}/{len(proj.all_nets())}"
-        p0p1 = f"{audit['summary']['p0_blocking']}/{audit['summary']['p1_review']}"
+        hs_cnt = audit["summary"].get("hs_findings", 0)
+        p0p1 = f"{audit['summary']['p0_blocking']}/{audit['summary']['p1_review']}({hs_cnt})"
         fix_str = f"{fix['probe_count']}p / {rv['max_coordinate_error_mm']}mm"
         top_sus = tr["ranked_suspects"][0]["designator"] if tr["ranked_suspects"] else "-"
-        print(f"{stem:<24} {scale:<14} {p0p1:<8} {dft['summary']['dft_score_100']:<7.1f} {fix_str:<18} {symptom} -> Top1:{top_sus}")
+        print(f"{stem:<24} {scale:<14} {p0p1:<12} {dft['summary']['dft_score_100']:<7.1f} {fix_str:<18} {symptom} -> Top1:{top_sus}")
 
     print("-" * 96)
     print(f"产物已全部写入: {out_root.resolve()}")

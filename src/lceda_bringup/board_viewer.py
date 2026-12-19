@@ -989,7 +989,28 @@ function drawSuspectBadge(overlay, sx, sy, rank, label) {
   overlay.appendChild(g);
 }
 
-function highlightBoard({ title, subtitle, nets = [], designators = [], probe = null, showGnd = false, suspects = [] }) {
+function drawHsMarker(overlay, item) {
+  const ns = "http://www.w3.org/2000/svg";
+  if (item.segment_mm && item.segment_mm.length === 2) {
+    const [[x1, y1], [x2, y2]] = item.segment_mm;
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", x1);
+    line.setAttribute("y1", DATA.meta.y_flip_sum - y1);
+    line.setAttribute("x2", x2);
+    line.setAttribute("y2", DATA.meta.y_flip_sum - y2);
+    line.setAttribute("stroke", "#f59e0b");
+    line.setAttribute("stroke-width", "0.55");
+    line.setAttribute("stroke-dasharray", "1.2,0.8");
+    overlay.appendChild(line);
+  }
+  if (item.location && item.location.x_mm != null && item.location.y_mm != null) {
+    const sx = item.location.x_mm;
+    const sy = DATA.meta.y_flip_sum - item.location.y_mm;
+    drawReticle(overlay, sx, sy, "#f59e0b", item.rule_id, false);
+  }
+}
+
+function highlightBoard({ title, subtitle, nets = [], designators = [], probe = null, showGnd = false, suspects = [], hsMarkers = [] }) {
   clearHighlight();
   const netSet = new Set(nets.filter(Boolean));
   const desSet = new Set(designators.filter(Boolean));
@@ -1040,6 +1061,7 @@ function highlightBoard({ title, subtitle, nets = [], designators = [], probe = 
     const c = DATA.components.find((x) => x.designator === s.designator);
     if (c) drawSuspectBadge(overlay, c.sx, c.sy, idx + 1, c.designator);
   });
+  hsMarkers.forEach((m) => drawHsMarker(overlay, m));
 
   const banner = document.getElementById("active-banner");
   banner.innerHTML = `<div style="font-weight:700;color:#7dd3fc">${esc(title)}</div>` +
@@ -1599,9 +1621,18 @@ function renderAuditTab() {
   if (!anyIface) htmlOut += `<div class="card-sub">当前未检测到命名标准化的通信总线网络。</div>`;
   htmlOut += `</div>`;
 
-  htmlOut += `<div class="section-title">电路防呆检查明细（${audit.findings.length} 项）</div>`;
+  htmlOut += `<div class="section-title">电路防呆与高速 SI/EMI 检查明细（${audit.findings.length} 项）</div>`;
+  const hs = audit.highspeed || {};
+  if (hs && hs.impedance_mode) {
+    const planeTxt = hs.plane_check_available ? "参考面跨分割已启用" : "无邻近地平面铜皮（未检跨分割）";
+    const impTxt = hs.dielectric_configured ? "已含介质叠层" : "仅几何连续性（未编造阻抗值）";
+    htmlOut += `<div class="card-sub" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+      <span>高速网 <b>${hs.highspeed_net_count || 0}</b> · ${planeTxt} · ${impTxt}</span>
+      ${audit.findings.some((x) => String(x.rule_id || "").startsWith("HS-")) ? `<button id="btn-show-all-hs" class="btn" style="padding:3px 8px;font-size:11px">标出全部高速风险</button>` : ""}
+    </div>`;
+  }
   if (!audit.findings.length) {
-    htmlOut += `<div class="card" style="border-color:#166534;background:#052e16"><div class="card-head" style="color:#86efac">✅ 全部电路防呆规则通过（0 P0 / 0 P1）</div></div>`;
+    htmlOut += `<div class="card" style="border-color:#166534;background:#052e16"><div class="card-head" style="color:#86efac">✅ 全部电路防呆与高速规则通过（0 P0 / 0 P1）</div></div>`;
   } else {
     audit.findings.forEach((f, idx) => {
       htmlOut += `
@@ -1616,17 +1647,33 @@ function renderAuditTab() {
   }
   pane.innerHTML = htmlOut;
 
+  const btnAllHs = document.getElementById("btn-show-all-hs");
+  if (btnAllHs) {
+    btnAllHs.addEventListener("click", () => {
+      const hsList = audit.findings.filter((x) => String(x.rule_id || "").startsWith("HS-") && (x.location || x.segment_mm));
+      const hsNets = [...new Set(hsList.flatMap((x) => String(x.net || "").split("/").filter(Boolean)))];
+      highlightBoard({
+        title: `全部高速 SI/EMI 风险点（${hsList.length} 处）`,
+        subtitle: "黄色虚线与标靶指示跨分割 / 缺回流地孔 / 远端退耦 / 串扰 / 残桩 / 锐角位置",
+        nets: hsNets,
+        hsMarkers: hsList,
+      });
+    });
+  }
+
   pane.querySelectorAll(".audit-item").forEach((card) => {
     card.addEventListener("click", () => {
       const f = audit.findings[Number(card.getAttribute("data-idx"))];
       const nets = String(f.net || "").split("/").filter(Boolean);
       const des = DATA.components.filter((c) => String(f.target || "").includes(c.designator)).map((c) => c.designator);
+      const isHs = String(f.rule_id || "").startsWith("HS-") && (f.location || f.segment_mm);
       highlightBoard({
         title: `[${f.severity}/${f.rule_id}] ${f.net}`,
         subtitle: f.message,
         nets,
         designators: des,
-        probe: nets.length ? findPadByTargetText(nets[0]) : null,
+        probe: isHs ? null : (nets.length ? findPadByTargetText(nets[0]) : null),
+        hsMarkers: isHs ? [f] : [],
       });
       card.classList.add("selected");
       state.selectedCardEl = card;

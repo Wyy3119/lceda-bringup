@@ -20,6 +20,7 @@ from .models import (
     BoardOutline,
     BoardProject,
     Component,
+    CopperRegion,
     DeviceSpec,
     Pad,
     TraceSegment,
@@ -27,6 +28,7 @@ from .models import (
 )
 
 MIL_TO_MM = 0.0254
+TEN_MIL_TO_MM = 0.254  # POURED.pourFill[*].path 单位为 10 mil = 0.254 mm
 _PCB_SUFFIXES = (".epcb2", ".epru", ".epcb")
 
 
@@ -195,6 +197,106 @@ def _extract_poly_bounds_mm(path_arr: Any) -> Optional[Tuple[float, float, float
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def _flatten_arc_points(
+    sx: float,
+    sy: float,
+    ex: float,
+    ey: float,
+    angle_deg: float,
+    max_step_deg: float = 20.0,
+) -> List[Tuple[float, float]]:
+    """根据起终点与圆心角（度）采样圆弧离散点（不含起点、含终点）。"""
+    if abs(angle_deg) < 1e-3 or abs(angle_deg) >= 359.9:
+        return [(ex, ey)]
+    dx, dy = ex - sx, ey - sy
+    chord = math.hypot(dx, dy)
+    if chord < 1e-6:
+        return [(ex, ey)]
+    rad = math.radians(angle_deg)
+    sin_half = math.sin(rad / 2.0)
+    if abs(sin_half) < 1e-6:
+        return [(ex, ey)]
+    # 有向弦中点偏移求解圆心：与 EasyEDA/SVG ARC 角度方向一致
+    half_chord = chord / 2.0
+    offset = half_chord / math.tan(rad / 2.0)
+    nx, ny = -dy / chord, dx / chord
+    cx = (sx + ex) / 2.0 + nx * offset
+    cy = (sy + ey) / 2.0 + ny * offset
+    radius = math.hypot(sx - cx, sy - cy)
+    start_ang = math.atan2(sy - cy, sx - cx)
+    steps = max(2, min(16, int(math.ceil(abs(angle_deg) / max_step_deg))))
+    pts: List[Tuple[float, float]] = []
+    for k in range(1, steps):
+        a = start_ang + rad * (k / steps)
+        pts.append((cx + radius * math.cos(a), cy + radius * math.sin(a)))
+    pts.append((ex, ey))
+    return pts
+
+
+def _parse_single_ring_mm(path_arr: Any, scale: float) -> List[Tuple[float, float]]:
+    """解析单条 EasyEDA path（支持 R / CIRCLE / L / ARC）为全局 mm 顶点环。"""
+    if not isinstance(path_arr, list) or not path_arr:
+        return []
+    first = path_arr[0]
+    if isinstance(first, str) and first.upper() == "R" and len(path_arr) >= 5:
+        x0, y0, w, h = (float(path_arr[i]) * scale for i in (1, 2, 3, 4))
+        x1, y1 = x0 + w, y0 - h
+        lx, rx = min(x0, x1), max(x0, x1)
+        by, ty = min(y0, y1), max(y0, y1)
+        return [(lx, by), (rx, by), (rx, ty), (lx, ty)]
+    if isinstance(first, str) and first.upper() == "CIRCLE" and len(path_arr) >= 4:
+        cx, cy, r = (float(path_arr[i]) * scale for i in (1, 2, 3))
+        r = abs(r)
+        return [(cx + r * math.cos(2 * math.pi * k / 16), cy + r * math.sin(2 * math.pi * k / 16)) for k in range(16)]
+
+    pts: List[Tuple[float, float]] = []
+    i = 0
+    n = len(path_arr)
+    while i < n:
+        tok = path_arr[i]
+        if isinstance(tok, (int, float)) and i + 1 < n and isinstance(path_arr[i + 1], (int, float)):
+            pts.append((float(tok) * scale, float(path_arr[i + 1]) * scale))
+            i += 2
+        elif isinstance(tok, str) and tok.upper() == "ARC" and i + 3 < n:
+            try:
+                ang = float(path_arr[i + 1])
+                ex = float(path_arr[i + 2]) * scale
+                ey = float(path_arr[i + 3]) * scale
+                if pts:
+                    pts.extend(_flatten_arc_points(pts[-1][0], pts[-1][1], ex, ey, ang, max_step_deg=35.0))
+                else:
+                    pts.append((ex, ey))
+            except (TypeError, ValueError):
+                pass
+            i += 4
+        else:
+            i += 1
+    return pts
+
+
+def _parse_path_rings_mm(path_obj: Any, scale: float) -> List[List[Tuple[float, float]]]:
+    """解析可能为单环或嵌套多环（外框+孔洞）的 EasyEDA path 结构。"""
+    if not isinstance(path_obj, list) or not path_obj:
+        return []
+    if isinstance(path_obj[0], list):
+        rings: List[List[Tuple[float, float]]] = []
+        for sub in path_obj:
+            r = _parse_single_ring_mm(sub, scale)
+            if len(r) >= 3:
+                rings.append(r)
+        return rings
+    r = _parse_single_ring_mm(path_obj, scale)
+    return [r] if len(r) >= 3 else []
+
+
+def _rings_bbox(rings: List[List[Tuple[float, float]]]) -> Optional[Tuple[float, float, float, float]]:
+    xs = [pt[0] for ring in rings for pt in ring]
+    ys = [pt[1] for ring in rings for pt in ring]
+    if not xs:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
 def _local_to_global_mm(
     lx_mil: float,
     ly_mil: float,
@@ -304,13 +406,18 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
 
     # 2. 从主 PCB 文档提取层、板框、器件属性、焊盘、走线与过孔
     layers: Dict[int, str] = {}
+    layer_phys_rows: List[Tuple[int, int, float, float]] = []  # (z_index, layer_id, thickness_mil, permittivity)
     outline_bounds: List[Tuple[float, float, float, float]] = []
+    outline_is_circle = False
     comp_raw: Dict[str, Dict[str, Any]] = {}
     comp_attrs: Dict[str, Dict[str, str]] = defaultdict(dict)
     pad_net_overrides: Dict[Tuple[str, str], str] = {}
     standalone_pads: List[Pad] = []
     traces: List[TraceSegment] = []
     vias: List[Via] = []
+    raw_pours: Dict[str, Tuple[str, int, Any]] = {}
+    raw_poured: List[Tuple[str, Any]] = []
+    copper_regions: List[CopperRegion] = []
 
     for (rt, rid), rec in pcb_recs.items():
         if not isinstance(rec, dict):
@@ -321,8 +428,18 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
                 m_lid = re.search(r"(\d+)", rid)
                 lid = int(m_lid.group(1)) if m_lid else 0
             layers[int(lid)] = str(rec.get("layerName", f"Layer_{lid}"))
+        elif rt == "LAYER_PHYS":
+            m_lid = re.search(r"(\d+)", rid)
+            if m_lid:
+                z_idx = int(rec.get("zIndex", 0) or 0)
+                thick = float(rec.get("thickness", 0.0) or 0.0)
+                perm = float(rec.get("permittivity", 0.0) or 0.0)
+                layer_phys_rows.append((z_idx, int(m_lid.group(1)), thick, perm))
         elif rt == "POLY" and int(rec.get("layerId", 0)) == 11:
-            b = _extract_poly_bounds_mm(rec.get("path"))
+            p_arr = rec.get("path")
+            if isinstance(p_arr, list) and p_arr and isinstance(p_arr[0], str) and p_arr[0].upper() == "CIRCLE":
+                outline_is_circle = True
+            b = _extract_poly_bounds_mm(p_arr)
             if b:
                 outline_bounds.append(b)
         elif rt == "COMPONENT":
@@ -366,6 +483,55 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
                 end_mm=(ex, ey),
                 width_mm=float(rec.get("width", 10.0)) * MIL_TO_MM,
             ))
+        elif rt == "ARC":
+            sx = float(rec.get("startX", 0.0)) * MIL_TO_MM
+            sy = float(rec.get("startY", 0.0)) * MIL_TO_MM
+            ex = float(rec.get("endX", 0.0)) * MIL_TO_MM
+            ey = float(rec.get("endY", 0.0)) * MIL_TO_MM
+            ang = float(rec.get("angle", 0.0) or 0.0)
+            w_mm = float(rec.get("width", 10.0)) * MIL_TO_MM
+            lid = int(rec.get("layerId", 1))
+            net = str(rec.get("netName", "") or "")
+            pts = [(sx, sy)] + _flatten_arc_points(sx, sy, ex, ey, ang, max_step_deg=20.0)
+            for k in range(len(pts) - 1):
+                traces.append(TraceSegment(
+                    id=f"{rid}#{k}",
+                    net=net,
+                    layer_id=lid,
+                    start_mm=pts[k],
+                    end_mm=pts[k + 1],
+                    width_mm=w_mm,
+                    is_arc=True,
+                ))
+        elif rt == "POUR":
+            raw_pours[rid] = (str(rec.get("netName", "") or ""), int(rec.get("layerId", 1)), rec.get("path"))
+        elif rt == "POURED":
+            parent_id = ""
+            if rid.startswith("["):
+                try:
+                    id_arr = json.loads(rid)
+                    if isinstance(id_arr, list) and len(id_arr) >= 2:
+                        parent_id = str(id_arr[1])
+                except json.JSONDecodeError:
+                    pass
+            if parent_id and isinstance(rec.get("pourFill"), list):
+                raw_poured.append((parent_id, rec["pourFill"]))
+        elif rt == "FILL":
+            net = str(rec.get("netName", "") or "")
+            lid = int(rec.get("layerId", 1))
+            rings = _parse_path_rings_mm(rec.get("path"), MIL_TO_MM)
+            bb = _rings_bbox(rings)
+            if rings and bb:
+                copper_regions.append(CopperRegion(id=rid, net=net, layer_id=lid, kind="fill", rings_mm=rings, bbox_mm=bb))
+        elif rt == "REGION":
+            rtype_s = str(rec.get("regionType", "") or "").upper()
+            prohib = [str(x).upper() for x in (rec.get("prohibitType") or [])]
+            if rtype_s == "PROHIBIT" and ("COPPER" in prohib or "ALL" in prohib or "POUR" in prohib):
+                lid = int(rec.get("layerId", 1))
+                rings = _parse_path_rings_mm(rec.get("path"), MIL_TO_MM)
+                bb = _rings_bbox(rings)
+                if rings and bb:
+                    copper_regions.append(CopperRegion(id=rid, net="", layer_id=lid, kind="prohibit", rings_mm=rings, bbox_mm=bb))
         elif rt == "VIA":
             vias.append(Via(
                 id=rid,
@@ -520,6 +686,43 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
                 component_id=cid,
             ))
 
+    # 3.5 组装铺铜区域（优先使用 POURED 实铺铜轮廓 [10 mil]，否则回退未重铺 POUR 边界 [1 mil]）
+    poured_parents = set()
+    for pid, fills in raw_poured:
+        meta = raw_pours.get(pid)
+        if not meta:
+            continue
+        p_net, p_lid, _ = meta
+        for f_idx, item in enumerate(fills):
+            if not isinstance(item, dict) or not item.get("fill", False):
+                continue
+            rings = _parse_path_rings_mm(item.get("path"), TEN_MIL_TO_MM)
+            bb = _rings_bbox(rings)
+            if rings and bb:
+                copper_regions.append(CopperRegion(
+                    id=f"{pid}#{f_idx}", net=p_net, layer_id=p_lid, kind="poured", rings_mm=rings, bbox_mm=bb,
+                ))
+                poured_parents.add(pid)
+    for pid, (p_net, p_lid, p_path) in raw_pours.items():
+        if pid in poured_parents:
+            continue
+        rings = _parse_path_rings_mm(p_path, MIL_TO_MM)
+        bb = _rings_bbox(rings)
+        if rings and bb:
+            copper_regions.append(CopperRegion(id=pid, net=p_net, layer_id=p_lid, kind="pour", rings_mm=rings, bbox_mm=bb))
+
+    # 3.6 解析物理叠层顺序（zIndex >= 1000 且对应铜箔层 ID）与真实介质配置标志
+    stackup_order = [
+        lid for _, lid, _, _ in sorted(
+            (row for row in layer_phys_rows if row[0] >= 1000 and (row[1] in (1, 2) or 15 <= row[1] <= 46)),
+            key=lambda x: x[0],
+        )
+    ]
+    dielectric_configured = any(
+        row[0] >= 1000 and row[1] >= 300 and row[2] > 0.0 and row[3] > 0.0
+        for row in layer_phys_rows
+    )
+
     # 4. 汇总板框
     outline: Optional[BoardOutline] = None
     if outline_bounds:
@@ -539,5 +742,9 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
         pads=all_pads,
         traces=traces,
         vias=vias,
+        copper_regions=copper_regions,
+        stackup_order=stackup_order,
+        dielectric_configured=dielectric_configured,
+        outline_is_circle=outline_is_circle and len(outline_bounds) == 1,
         parse_errors=parse_errors,
     )

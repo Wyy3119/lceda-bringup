@@ -2,8 +2,8 @@
   "name": "esp32_typec_pitfalls",
   "owner_uuid": "cf3e77014f4c4858906373b314a7d2f5",
   "creator_uuid": "cf3e77014f4c4858906373b314a7d2f5",
-  "created_at": "2026-12-18 21:08:33",
-  "updated_at": "2026-12-18 21:08:33",
+  "created_at": "2026-12-19 15:21:25",
+  "updated_at": "2026-12-19 15:21:25",
   "modifier_uuid": "cf3e77014f4c4858906373b314a7d2f5",
   "content": "LCEDA-Bringup 公开演示案例 02：典型硬件上电翻车板（CC 共用单颗下拉 P0 / I2C 缺上拉 / BOOT0 悬空 / 非金属孔绑地）",
   "archive": false,
@@ -34,8 +34,8 @@
         "board": "8726a78b44f91c20",
         "parent_uuid": "",
         "source": "",
-        "version": "1797599313991",
-        "updateTime": 1797599313991
+        "version": "1797664885059",
+        "updateTime": 1797664885059
       }
     },
     "panels": {},

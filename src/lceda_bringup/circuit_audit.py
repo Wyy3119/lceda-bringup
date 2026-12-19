@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .highspeed_audit import run_highspeed_audit
 from .models import BoardProject, Component
 
 _GND_RE = re.compile(r"(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])", re.IGNORECASE)
@@ -172,7 +173,7 @@ def _find_diff_pairs(all_nets: Set[str]) -> List[Dict[str, str]]:
     return pairs
 
 
-def run_circuit_audit(project: BoardProject) -> Dict[str, Any]:
+def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> Dict[str, Any]:
     """执行打样前与上电前电路防呆体检，返回结构化 findings 与评分摘要。"""
     all_nets = project.all_nets()
     comp_map = project.component_by_designator()
@@ -358,6 +359,12 @@ def run_circuit_audit(project: BoardProject) -> Dict[str, Any]:
     # 8. DFT-01: 关键电源轨专用测试点覆盖率统计（信息级提示）
     rails_without_tp = [r["net"] for r in power_tree["power_rails"] if not r["dedicated_testpoints"]]
 
+    # 9. HS-01 ~ HS-08: 高速 SI/EMI/PI 与 AI 画板盲区几何审计
+    hs_summary: Dict[str, Any] = {}
+    if include_highspeed:
+        hs_findings, hs_summary = run_highspeed_audit(project, power_tree, diff_pairs)
+        findings.extend(hs_findings)
+
     uart_nets = sorted(
         n for n in all_nets
         if _UART_RE.search(n) and not _CAN_LOGIC_RE.search(n) and not _DIFF_OR_HS_RE.search(n)
@@ -367,12 +374,13 @@ def run_circuit_audit(project: BoardProject) -> Dict[str, Any]:
 
     p0_count = sum(1 for f in findings if f["severity"] == "P0")
     p1_count = sum(1 for f in findings if f["severity"] == "P1")
+    all_diff_labels = [f"{p['protocol']}:{p['net_p']}/{p['net_n']}" for p in diff_pairs] + hs_summary.get("extended_diff_pairs", [])
 
     return {
         "project": project.summary(),
         "power_tree": power_tree,
         "interfaces_detected": {
-            "diff_pairs": [f"{p['protocol']}:{p['net_p']}/{p['net_n']}" for p in diff_pairs],
+            "diff_pairs": all_diff_labels,
             "i2c": i2c_nets,
             "spi": spi_nets,
             "uart": uart_nets,
@@ -384,10 +392,12 @@ def run_circuit_audit(project: BoardProject) -> Dict[str, Any]:
             "power_rails_with_tp": len(power_tree["power_rails"]) - len(rails_without_tp),
             "rails_missing_dedicated_tp": rails_without_tp,
         },
+        "highspeed": hs_summary,
         "summary": {
             "total_findings": len(findings),
             "p0_blocking": p0_count,
             "p1_review": p1_count,
+            "hs_findings": hs_summary.get("reported_findings", 0),
             "passed_no_p0": p0_count == 0,
         },
         "findings": findings,
