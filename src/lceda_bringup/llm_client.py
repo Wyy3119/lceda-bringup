@@ -45,6 +45,60 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "env_keys": ("DEEPSEEK_API_KEY",),
         "base_url": "https://api.deepseek.com/v1",
     },
+    "spark": {
+        "protocol": "openai",
+        "display_name": "讯飞星火 (Spark)",
+        "default_model": "spark-x2.6-4b",
+        "env_keys": ("SPARK_API_KEY", "XFYUN_API_KEY"),
+        "base_url": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+        "max_tokens": 800,
+        "extra_payload": {"enable_thinking": False},
+    },
+    "hunyuan": {
+        "protocol": "openai",
+        "display_name": "腾讯混元 (Hunyuan)",
+        "default_model": "hy4-flash",
+        "env_keys": ("HUNYUAN_API_KEY", "TOKENHUB_API_KEY"),
+        "base_url": "https://tokenhub.tencentmaas.com/v1",
+        "max_tokens": 1000,
+        "extra_payload": {"thinking": {"type": "disabled"}},
+    },
+    "kimi": {
+        "protocol": "openai",
+        "display_name": "月之暗面 (Kimi)",
+        "default_model": "kimi-k3",
+        "env_keys": ("MOONSHOT_API_KEY", "KIMI_API_KEY", "TOKENHUB_API_KEY", "HUNYUAN_API_KEY"),
+        "base_url": "https://tokenhub.tencentmaas.com/v1",
+        "temperature": 0.6,
+        "max_tokens": 1000,
+        "extra_payload": {"thinking": {"type": "disabled"}},
+    },
+    "minimax": {
+        "protocol": "openai",
+        "display_name": "MiniMax",
+        "default_model": "minimax-m3",
+        "env_keys": ("MINIMAX_API_KEY", "TOKENHUB_API_KEY", "HUNYUAN_API_KEY"),
+        "base_url": "https://tokenhub.tencentmaas.com/v1",
+        "max_tokens": 1000,
+        "extra_payload": {"thinking": {"type": "disabled"}},
+    },
+    "stepfun": {
+        "protocol": "openai",
+        "display_name": "阶跃星辰 (StepFun)",
+        "default_model": "step-5",
+        "env_keys": ("STEPFUN_API_KEY", "TOKENHUB_API_KEY", "HUNYUAN_API_KEY"),
+        "base_url": "https://tokenhub.tencentmaas.com/v1",
+        "max_tokens": 4096,
+        "extra_payload": {"thinking": {"type": "disabled"}},
+    },
+    "mimo": {
+        "protocol": "openai",
+        "display_name": "小米 (MiMo)",
+        "default_model": "mimo-v2.6-flash",
+        "env_keys": ("MIMO_API_KEY", "TOKENHUB_API_KEY", "HUNYUAN_API_KEY"),
+        "base_url": "https://tokenhub.tencentmaas.com/v1",
+        "max_tokens": 2048,
+    },
     "openai": {
         "protocol": "openai",
         "display_name": "OpenAI-Compatible",
@@ -144,6 +198,8 @@ def explain_fault_with_llm(
 
     t0 = time.monotonic()
     text = ""
+    max_tokens = int(preset.get("max_tokens", 600))
+    last_finish = ""
     max_attempts = 3
     for attempt in range(max_attempts):
         try:
@@ -153,12 +209,13 @@ def explain_fault_with_llm(
                 payload = {
                     "systemInstruction": {"parts": [{"text": sys_prompt}]},
                     "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600},
+                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
                 }
                 resp = http_post(url, headers, payload, timeout_sec)
                 cands = resp.get("candidates") or []
                 parts = (cands[0].get("content", {}).get("parts") or []) if cands else []
                 text = "\n".join(str(p.get("text", "")) for p in parts if p.get("text")).strip()
+                last_finish = str(cands[0].get("finishReason", "")) if cands else ""
             else:
                 url = f"{endpoint_base}/chat/completions"
                 headers = {
@@ -167,16 +224,19 @@ def explain_fault_with_llm(
                 }
                 payload = {
                     "model": chosen_model,
-                    "temperature": 0.2,
-                    "max_tokens": 600,
+                    "temperature": float(preset.get("temperature", 0.2)),
+                    "max_tokens": max_tokens,
                     "messages": [
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": user_prompt},
                     ],
                 }
+                if preset.get("extra_payload"):
+                    payload.update(preset["extra_payload"])
                 resp = http_post(url, headers, payload, timeout_sec)
                 choices = resp.get("choices") or []
                 text = str(choices[0].get("message", {}).get("content", "")).strip() if choices else ""
+                last_finish = str(choices[0].get("finish_reason", "")) if choices else ""
             break
         except urllib.error.HTTPError as exc:
             if exc.code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
@@ -210,7 +270,7 @@ def explain_fault_with_llm(
     expected_des = [s["designator"] for s in trace_result.get("ranked_suspects", [])[:5]]
     grounded_hits = [d for d in expected_des if d in text]
 
-    return {
+    out: Dict[str, Any] = {
         "ok": bool(text),
         "provider": prov,
         "display_name": preset["display_name"],
@@ -220,3 +280,6 @@ def explain_fault_with_llm(
         "grounded_designators_hit": grounded_hits,
         "explanation": text,
     }
+    if not text:
+        out["error"] = f"模型返回空内容（finish_reason={last_finish or 'unknown'}，可能为推理模型耗尽 max_tokens={max_tokens}）"
+    return out

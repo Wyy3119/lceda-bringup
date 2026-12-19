@@ -21,7 +21,7 @@
 - 🧭 **故障现象反向链路追踪（`trace`）**：输入“3V3 短路”“3.3V 没电压”“I2C 无响应”“USB 无法识别”或任意位号/网名，沿电源树与网表自动反推上下游供电链路、推荐表笔坐标与按维修概率排序的嫌疑器件；
 - 🗺️ **交互式 2D 点测与排错网页看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词即可实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；
 - 📐 **DFT 可测性间隙求解 & 1:1 针床底板 `.eprj3` 生成（`dft` / `fixture`）**：计算所有关键电源/通信测点的边缘铜隙与中心距，自动避开细脚与探针碰撞，1:1 生成零偏移 Pogo-Pin 测试架底板 `.eprj3` 工程与引脚映射表并执行回读闭环自检；
-- 🤖 **原生画布联动 + CLI 门禁 + 标准 MCP Server + 多模型兼容（`doctor` / `drc` / `gate` / `live` / `mcp` / `explain`）**：直接联动本机嘉立创专业版 `lceda-pro` CLI 执行无头严格 DRC（Fail-Closed），支持自动隐藏 3D 外壳/机械等辅助层、原生高亮故障网络、选中并缩放定位嫌疑器件、导出高清画布 PNG 与真实 3D `.obj`/`.step` 模型；内置标准 Stdio MCP Server（8 工具）与 `SKILL.md`，支持 Google Gemini、智谱 GLM、阿里通义千问与 DeepSeek 统一接口实测。
+- 🤖 **原生画布联动 + CLI 门禁 + 标准 MCP Server + 多模型兼容（`doctor` / `drc` / `gate` / `live` / `mcp` / `explain`）**：直接联动本机嘉立创专业版 `lceda-pro` CLI 执行无头严格 DRC（Fail-Closed），支持自动隐藏 3D 外壳/机械等辅助层、原生高亮故障网络、选中并缩放定位嫌疑器件、导出高清画布 PNG 与真实 3D `.obj`/`.step` 模型；内置标准 Stdio MCP Server（8 工具）与 `SKILL.md`，已实测通过 **10 家**大模型厂商同任务验证。
 
 ---
 
@@ -115,16 +115,22 @@ PYTHONPATH=src python -m lceda_bringup mcp
 
 ---
 
-## 多模型厂商同任务兼容性实测（4/4 全通过）
+## 多模型厂商同任务兼容性实测（10/10 全通过）
 
 在公开缺陷板 [`cases/02_esp32_typec_pitfalls`](cases/02_esp32_typec_pitfalls) 上执行同一排障任务（`USB 无法识别`，基准嫌疑位号 `R1, J1, U1, U2`），一键运行 `PYTHONPATH=src python scripts/benchmark_models.py` 实测结果如下（详情见 [ACCEPTANCE.md](ACCEPTANCE.md)）：
 
-| 模型厂商 | 实测模型 | 状态 | 耗时 (s) | 真实位号命中 |
-|---|---|---|---:|---|
-| Google (Gemini) | `gemini-3.5-flash-lite` | ✅ 通过 | `8.52` | **`4/4`**（零幻觉） |
-| 智谱 AI (GLM) | `glm-4-flash` | ✅ 通过 | `7.36` | **`4/4`**（零幻觉） |
-| 阿里通义千问 (Qwen) | `qwen-plus` | ✅ 通过 | `13.78` | **`4/4`**（零幻觉） |
-| DeepSeek | `deepseek-chat` | ✅ 通过 | **`2.06`** | **`4/4`**（零幻觉） |
+| 模型厂商 | 实测模型 | 接入方式 | 状态 | 耗时 (s) | 真实位号命中 |
+|---|---|---|---:|---:|---|
+| Google (Gemini) | `gemini-3.5-flash-lite` | 官方直连 | ✅ 通过 | `8.52` | **`4/4`**（零幻觉） |
+| 智谱 AI (GLM) | `glm-4-flash` | 官方直连 | ✅ 通过 | `7.36` | **`4/4`**（零幻觉） |
+| 阿里通义千问 (Qwen) | `qwen-plus` | 官方直连 | ✅ 通过 | `13.78` | **`4/4`**（零幻觉） |
+| DeepSeek | `deepseek-chat` | 官方直连 | ✅ 通过 | **`2.06`** | **`4/4`**（零幻觉） |
+| 讯飞星火 (Spark) | `spark-x2.6-4b` | 官方直连（讯飞星辰 MaaS） | ✅ 通过 | `4.89` | **`4/4`**（零幻觉） |
+| 腾讯混元 (Hunyuan) | `hy4-flash` | 官方平台（腾讯云 TokenHub） | ✅ 通过 | `4.36` | **`4/4`**（零幻觉） |
+| 月之暗面 (Kimi) | `kimi-k3` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `7.75` | **`4/4`**（零幻觉） |
+| MiniMax | `minimax-m3` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `3.31` | **`4/4`**（零幻觉） |
+| 阶跃星辰 (StepFun) | `step-5` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `18.28` | **`4/4`**（零幻觉） |
+| 小米 (MiMo) | `mimo-v2.6-flash` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `13.12` | **`4/4`**（零幻觉） |
 
 ---
 
@@ -135,7 +141,7 @@ PYTHONPATH=src python -m lceda_bringup mcp
 - **M1（✅ 已完成）**：工程骨架、`.eprj3` / `.epcb2` / `.epro2` 零依赖解析器、电源/接口/MCU 启动脚/测试点体检引擎、分阶段 Bring-up 点测工单生成器与核心单元测试；
 - **M2（✅ 已完成）**：故障现象反向追踪引擎（`fault_tracer.py`）+ 交互式 2D SVG/HTML 焊盘点测与故障高亮网页看板（`board_viewer.py`）+ `trace`/`view` CLI + `SKILL.md`；
 - **M3（✅ 已完成并经真机实测）**：`lceda-pro` CLI 原生严格 DRC 门禁（`drc_runner.py`）+ DFT 物理间隙求解与 1:1 Pogo-Pin 针床 `.eprj3` 生成器（`dft_fixture.py`）+ 标准 Stdio MCP Server（`mcp_server.py`）+ 多厂商模型适配（`llm_client.py`）；
-- **M4（✅ 已完成并发布演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固、**Google Gemini / 智谱 GLM / 阿里通义千问 / DeepSeek 4 厂商同任务全绿实测**及 `v0.5.0` 原生画布联动与 3D 导出（25/25 单测通过）；1080p 演示视频已公开发布于[抖音](https://www.douyin.com/video/7720880205228707098)。
+- **M4（✅ 已完成并发布演示视频）**：已内置 3 套 100% 原创公开 `.eprj3` 演示案例（STM32 健康标杆板 / ESP32 Type-C 翻车排错板 / 工业 CAN-RS485 控制板）与一键复现脚本，完成 3 块官方陌生板盲测加固、**10 家大模型厂商同任务全绿实测**及 `v0.5.0` 原生画布联动与 3D 导出（25/25 单测通过）；1080p 演示视频已公开发布于[抖音](https://www.douyin.com/video/7720880205228707098)。
 
 ---
 

@@ -224,6 +224,42 @@ class TestM3DrcDftAndMcp(unittest.TestCase):
         self.assertEqual(res_zhipu["display_name"], "智谱 AI (GLM)")
         self.assertIn("C1", res_zhipu["grounded_designators_hit"])
 
+        # 验证推理模型预设（kimi temperature=0.6 + thinking disabled）与空正文 finish_reason 诊断
+        captured = {}
+
+        def _fake_kimi_post(u, h, p, t):
+            captured["url"] = u
+            captured["payload"] = p
+            return {"choices": [{"finish_reason": "length", "message": {"content": "", "reasoning_content": "thinking..."}}]}
+
+        res_kimi = explain_fault_with_llm(
+            tr,
+            proj.summary(),
+            provider="kimi",
+            api_key="test-key",
+            http_post=_fake_kimi_post,
+        )
+        self.assertFalse(res_kimi["ok"])
+        self.assertEqual(captured["payload"]["temperature"], 0.6)
+        self.assertEqual(captured["payload"]["thinking"], {"type": "disabled"})
+        self.assertIn("finish_reason=length", res_kimi["error"])
+
+        captured_spark = {}
+
+        def _fake_spark_post(u, h, p, t):
+            captured_spark["payload"] = p
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "断电查 C1 与 D1。"}}]}
+
+        res_spark = explain_fault_with_llm(
+            tr,
+            proj.summary(),
+            provider="spark",
+            api_key="test-key",
+            http_post=_fake_spark_post,
+        )
+        self.assertTrue(res_spark["ok"])
+        self.assertIs(captured_spark["payload"]["enable_thinking"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

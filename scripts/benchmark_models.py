@@ -1,4 +1,4 @@
-"""多模型厂商同任务兼容性一键评测脚本（Google Gemini / 智谱 GLM / 通义千问 Qwen / DeepSeek）。
+"""多模型厂商同任务兼容性一键评测脚本（10 家厂商：Gemini / GLM / Qwen / DeepSeek / Spark / Hunyuan / Kimi / MiniMax / StepFun / MiMo）。
 
 用法（仓库根目录）：
     PYTHONPATH=src python scripts/benchmark_models.py
@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from lceda_bringup import PROVIDER_PRESETS, explain_fault_with_llm, load_project, trace_fault
 
-DEFAULT_PROVIDERS = ("gemini", "zhipu", "qwen", "deepseek")
+DEFAULT_PROVIDERS = ("gemini", "zhipu", "qwen", "deepseek", "spark", "hunyuan", "kimi", "minimax", "stepfun", "mimo")
 
 
 def load_local_dotenv(env_path: Path) -> Dict[str, str]:
