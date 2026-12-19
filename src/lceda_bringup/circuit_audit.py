@@ -15,6 +15,10 @@ _POWER_RE = re.compile(
 )
 _I2C_RE = re.compile(r"(^|[_-])(I2C\d*_|IIC\d*_)?(SDA|SCL)\d*($|[_-])", re.IGNORECASE)
 _UART_RE = re.compile(r"(^|[_-])(UART\d*|USART\d*|DEBUG|TTL|RS232)?[_-]?(TXD?|RXD?)\d*($|[_-])", re.IGNORECASE)
+_DIFF_OR_HS_RE = re.compile(
+    r"([_-](DP|DN|P|N)|[+-]$|^(DDI|DP|HDMI|PCIE|EXP_|SATA|LAN\d*_|ETH\d*_|RGMII|SGMII|MIPI|LVDS|CSI|DSI|USB\d*_(TX|RX)))",
+    re.IGNORECASE,
+)
 _SPI_RE = re.compile(r"(^|[_-])(SPI\d*|QSPI\d*|FLASH|LCD|SD)?[_-]?(MOSI|MISO|SCLK|SCK)\d*($|[_-])", re.IGNORECASE)
 _CAN_LOGIC_RE = re.compile(r"(^|[_-])(FD)?CAN\d*[_-]?(TXD?|RXD?)\d*($|[_-])", re.IGNORECASE)
 _USB_CC_RE = re.compile(r"(^|[_-])(USB|TYPEC|USBC)?[_-]?(CC[12])$", re.IGNORECASE)
@@ -22,7 +26,14 @@ _BOOT_RE = re.compile(r"(^|[_-])(BOOT\d*|STRAPPING)\d*$", re.IGNORECASE)
 _RESET_RE = re.compile(r"(^|[_-])(NRST|RST|RESET|EN_RST)\d*$", re.IGNORECASE)
 
 
-_NON_POWER_PREFIX_RE = re.compile(r"^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|CTRL|PWM|LED|BTN|KEY)_", re.IGNORECASE)
+_NON_POWER_PREFIX_RE = re.compile(
+    r"^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|CTRL|PWM|LED|BTN|KEY|FB|EN|PG|PWRGD|PGOOD|SENSE|OVP|UVP|OCP|COMP|SS|SW|LX|BST|SYNC|MODE|VREF|REF|ISET|VSET|ALERT|FAULT)_",
+    re.IGNORECASE,
+)
+_NON_POWER_SUFFIX_RE = re.compile(
+    r"[_-](EN|FB|PG|PGD|PWRGD|PGOOD|OVERRIDE|OK|SENSE|SENS|SEL|CTL|CTRL|DET|STAT|MON|ALERT|FAULT|LX|BST|COMP|SS|LIM|ISEN|VSEN|REF|ADJ|TRIM|DRV|GATE|PWM|INT|IRQ|RST|RESET|DIS|SHDN|ON|OFF|FLAG|P|N)\d*$",
+    re.IGNORECASE,
+)
 
 
 def is_gnd_net(net: str) -> bool:
@@ -30,7 +41,7 @@ def is_gnd_net(net: str) -> bool:
 
 
 def is_power_net(net: str) -> bool:
-    if not net or is_gnd_net(net) or _NON_POWER_PREFIX_RE.search(net):
+    if not net or is_gnd_net(net) or _NON_POWER_PREFIX_RE.search(net) or _NON_POWER_SUFFIX_RE.search(net):
         return False
     return bool(_POWER_RE.search(net))
 
@@ -347,7 +358,10 @@ def run_circuit_audit(project: BoardProject) -> Dict[str, Any]:
     # 8. DFT-01: 关键电源轨专用测试点覆盖率统计（信息级提示）
     rails_without_tp = [r["net"] for r in power_tree["power_rails"] if not r["dedicated_testpoints"]]
 
-    uart_nets = sorted(n for n in all_nets if _UART_RE.search(n) and not _CAN_LOGIC_RE.search(n))
+    uart_nets = sorted(
+        n for n in all_nets
+        if _UART_RE.search(n) and not _CAN_LOGIC_RE.search(n) and not _DIFF_OR_HS_RE.search(n)
+    )
     spi_nets = sorted(n for n in all_nets if _SPI_RE.search(n))
     crystals = [c.display_label() for c in project.components if c.role == "crystal"]
 

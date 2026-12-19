@@ -39,28 +39,92 @@ def _layers_conflict(lid_a: int, lid_b: int) -> bool:
     return lid_a == lid_b or lid_a == 12 or lid_b == 12
 
 
-def compute_pad_clearance_mm(pad: Pad, all_pads: List[Pad]) -> Tuple[float, float, Optional[str]]:
+class _PadSpatialIndex:
+    """2D 均匀网格空间索引，将高密度主板（数千焊盘）的最近异网络边缘隙查询从 O(N^2) 加速至近似 O(N)。"""
+
+    def __init__(self, pads: List[Pad], cell_mm: float = 2.0) -> None:
+        self.cell_mm = cell_mm
+        self.radii = [_pad_radius_mm(p) for p in pads]
+        self.max_r = max(self.radii) if self.radii else 0.25
+        self.grid: Dict[Tuple[int, int], List[int]] = {}
+        self.pads = pads
+        if not pads:
+            self.gx_min = self.gx_max = self.gy_min = self.gy_max = 0
+            return
+        inv = 1.0 / cell_mm
+        gxs: List[int] = []
+        gys: List[int] = []
+        for idx, p in enumerate(pads):
+            gx = math.floor(p.x_mm * inv)
+            gy = math.floor(p.y_mm * inv)
+            gxs.append(gx)
+            gys.append(gy)
+            self.grid.setdefault((gx, gy), []).append(idx)
+        self.gx_min, self.gx_max = min(gxs), max(gxs)
+        self.gy_min, self.gy_max = min(gys), max(gys)
+        self.max_ring = max(self.gx_max - self.gx_min, self.gy_max - self.gy_min)
+
+    def nearest_foreign_clearance(self, pad: Pad) -> Tuple[float, float, Optional[str]]:
+        if not self.pads:
+            return (99.0, 99.0, None)
+        r_self = _pad_radius_mm(pad)
+        cx = math.floor(pad.x_mm / self.cell_mm)
+        cy = math.floor(pad.y_mm / self.cell_mm)
+        best_edge = float("inf")
+        best_center = float("inf")
+        nearest_label: Optional[str] = None
+        pads = self.pads
+        radii = self.radii
+        grid = self.grid
+        for ring in range(0, self.max_ring + 1):
+            if ring > 0 and best_edge < float("inf"):
+                min_possible = (ring - 1) * self.cell_mm - r_self - self.max_r
+                if min_possible >= best_edge:
+                    break
+            if ring == 0:
+                cells = [(cx, cy)]
+            else:
+                x0, x1 = cx - ring, cx + ring
+                y0, y1 = cy - ring, cy + ring
+                cells = []
+                for gx in range(x0, x1 + 1):
+                    cells.append((gx, y0))
+                    cells.append((gx, y1))
+                for gy in range(y0 + 1, y1):
+                    cells.append((x0, gy))
+                    cells.append((x1, gy))
+            for key in cells:
+                bucket = grid.get(key)
+                if not bucket:
+                    continue
+                for idx in bucket:
+                    other = pads[idx]
+                    if other is pad:
+                        continue
+                    if pad.net and other.net == pad.net:
+                        continue
+                    if not _layers_conflict(pad.layer_id, other.layer_id):
+                        continue
+                    center_d = math.hypot(pad.x_mm - other.x_mm, pad.y_mm - other.y_mm)
+                    edge_d = center_d - r_self - radii[idx]
+                    if (edge_d, center_d) < (best_edge, best_center):
+                        best_edge = edge_d
+                        best_center = center_d
+                        nearest_label = f"{other.designator}.{other.pad_num}({other.net or 'NC'})"
+        if best_edge == float("inf"):
+            return (99.0, 99.0, None)
+        return (round(max(best_edge, 0.0), 3), round(best_center, 3), nearest_label)
+
+
+def compute_pad_clearance_mm(
+    pad: Pad,
+    all_pads: List[Pad],
+    spatial_index: Optional[_PadSpatialIndex] = None,
+) -> Tuple[float, float, Optional[str]]:
     """计算指定焊盘到最近异网络同面焊盘的真实边缘间隙与中心距（返回 edge_mm, center_mm, nearest_label）。"""
-    r_self = _pad_radius_mm(pad)
-    best_edge = float("inf")
-    best_center = float("inf")
-    nearest_label: Optional[str] = None
-    for other in all_pads:
-        if other is pad:
-            continue
-        if pad.net and other.net == pad.net:
-            continue
-        if not _layers_conflict(pad.layer_id, other.layer_id):
-            continue
-        center_d = math.hypot(pad.x_mm - other.x_mm, pad.y_mm - other.y_mm)
-        edge_d = center_d - r_self - _pad_radius_mm(other)
-        if edge_d < best_edge:
-            best_edge = edge_d
-            best_center = center_d
-            nearest_label = f"{other.designator}.{other.pad_num}({other.net or 'NC'})"
-    if best_edge == float("inf"):
-        return (99.0, 99.0, None)
-    return (round(max(best_edge, 0.0), 3), round(best_center, 3), nearest_label)
+    if spatial_index is not None:
+        return spatial_index.nearest_foreign_clearance(pad)
+    return _PadSpatialIndex(all_pads).nearest_foreign_clearance(pad)
 
 
 def _collect_critical_nets(project: BoardProject, audit: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -105,17 +169,23 @@ def _collect_critical_nets(project: BoardProject, audit: Dict[str, Any]) -> List
     return ordered
 
 
-def _rank_pogo_candidates(project: BoardProject, net: str) -> List[Pad]:
+def _rank_pogo_candidates(
+    project: BoardProject,
+    net: str,
+    spatial_index: Optional[_PadSpatialIndex] = None,
+    comp_map: Optional[Dict[str, Any]] = None,
+) -> List[Pad]:
     """为某条网络按针床/表笔友好度排序候选焊盘（先避开 <0.35mm 密脚拥挤点 → 底层/通孔优先 → 角色与间隙优先）。"""
-    comp_map = project.component_by_designator()
+    cmap = comp_map if comp_map is not None else project.component_by_designator()
     all_pads = project.pads
+    sidx = spatial_index if spatial_index is not None else _PadSpatialIndex(all_pads)
     cands = [p for p in all_pads if p.net == net and p.designator != "BOARD"]
 
     def _key(pad: Pad) -> Tuple[int, int, int, float, float, str, str]:
-        edge_mm, _, _ = compute_pad_clearance_mm(pad, all_pads)
+        edge_mm, _, _ = sidx.nearest_foreign_clearance(pad)
         not_congested = 1 if edge_mm >= 0.35 else 0
         bottom_ok = 1 if pad.layer_id in (2, 12) else 0
-        comp = comp_map.get(pad.designator)
+        comp = cmap.get(pad.designator)
         role = comp.role if comp else "other"
         role_prio = {
             "testpoint": 6,
@@ -134,11 +204,17 @@ def _rank_pogo_candidates(project: BoardProject, net: str) -> List[Pad]:
 def analyze_dft_accessibility(
     project: BoardProject,
     min_clearance_mm: float = 0.65,
+    *,
+    _audit: Optional[Dict[str, Any]] = None,
+    _spatial_index: Optional[_PadSpatialIndex] = None,
+    _ranked_cache: Optional[Dict[str, List[Pad]]] = None,
 ) -> Dict[str, Any]:
     """对板卡所有关键电源/接口/调试网络执行物理探针间隙与针床可测性（DFT）量化评估。"""
-    audit = run_circuit_audit(project)
+    audit = _audit if _audit is not None else run_circuit_audit(project)
     critical = _collect_critical_nets(project, audit)
     all_pads = project.pads
+    sidx = _spatial_index if _spatial_index is not None else _PadSpatialIndex(all_pads)
+    comp_map = project.component_by_designator()
 
     probes: List[Dict[str, Any]] = []
     recommendations: List[str] = []
@@ -148,7 +224,9 @@ def analyze_dft_accessibility(
 
     for net, cat in critical:
         hand_pad = project.best_probe_pad(net)
-        pogo_cands = _rank_pogo_candidates(project, net)
+        pogo_cands = _rank_pogo_candidates(project, net, spatial_index=sidx, comp_map=comp_map)
+        if _ranked_cache is not None:
+            _ranked_cache[net] = pogo_cands
         chosen = pogo_cands[0] if pogo_cands else hand_pad
         if not chosen:
             probes.append({
@@ -162,7 +240,7 @@ def analyze_dft_accessibility(
             continue
 
         reachable_cnt += 1
-        clearance_mm, center_pitch_mm, nearest = compute_pad_clearance_mm(chosen, all_pads)
+        clearance_mm, center_pitch_mm, nearest = sidx.nearest_foreign_clearance(chosen)
         bottom_ok = chosen.layer_id in (2, 12)
         if bottom_ok:
             bottom_cnt += 1
@@ -297,8 +375,10 @@ def generate_pogo_fixture_eprj3(
     pcb_dir = proj_dir / "pcb"
     pcb_dir.mkdir(parents=True, exist_ok=True)
 
-    dft = analyze_dft_accessibility(project)
     audit = run_circuit_audit(project)
+    sidx = _PadSpatialIndex(project.pads)
+    ranked_cache: Dict[str, List[Pad]] = {}
+    dft = analyze_dft_accessibility(project, _audit=audit, _spatial_index=sidx, _ranked_cache=ranked_cache)
     critical = _collect_critical_nets(project, audit)
 
     # 1. 带最小探针中心距防碰撞约束的 1:1 探针选点求解
@@ -306,7 +386,7 @@ def generate_pogo_fixture_eprj3(
     skipped_collisions: List[Dict[str, Any]] = []
 
     for net, cat in critical:
-        cands = _rank_pogo_candidates(project, net)
+        cands = ranked_cache.get(net) or _rank_pogo_candidates(project, net, spatial_index=sidx)
         if not cands:
             continue
         chosen: Optional[Pad] = None

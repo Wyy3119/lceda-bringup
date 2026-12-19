@@ -12,9 +12,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from lceda_bringup.bringup_plan import generate_bringup_plan, render_plan_markdown
-from lceda_bringup.circuit_audit import discover_power_tree, run_circuit_audit
+from lceda_bringup.circuit_audit import (
+    _DIFF_OR_HS_RE,
+    _UART_RE,
+    discover_power_tree,
+    is_power_net,
+    run_circuit_audit,
+)
+from lceda_bringup.dft_fixture import _PadSpatialIndex, _layers_conflict, _pad_radius_mm
 from lceda_bringup.models import BoardOutline, BoardProject, Component, Pad, TraceSegment, Via
-from lceda_bringup.project_loader import decode_resistance_ohm, load_project
+from lceda_bringup.project_loader import (
+    _extract_poly_bounds_mm,
+    classify_component_role,
+    decode_resistance_ohm,
+    load_project,
+)
 
 
 def _make_sample_eprj3_dir(tmp_dir: Path) -> Path:
@@ -179,6 +191,109 @@ class TestLcedaBringupCore(unittest.TestCase):
             proj = load_project(eprj)
             self.assertEqual(proj.parse_errors, 0)
             self.assertEqual(len(proj.components), 4)
+
+    def test_boss_board_regressions_roles_outline_rails_and_uart(self):
+        # 1. Yageo 贴片电阻料号解码
+        self.assertAlmostEqual(decode_resistance_ohm("RC0201JR-074K7L"), 4700.0)
+        self.assertAlmostEqual(decode_resistance_ohm("RC0201JR-072K2L"), 2200.0)
+        self.assertAlmostEqual(decode_resistance_ohm("RC0201FR-07150RL"), 150.0)
+        self.assertAlmostEqual(decode_resistance_ohm("RC0201FR-070RL"), 0.0)
+        self.assertAlmostEqual(decode_resistance_ohm("RC0603FR-0710KL"), 10000.0)
+        self.assertAlmostEqual(decode_resistance_ohm("RC0402FR-0710K5L"), 10500.0)
+
+        # 2. U17 USB/PD 芯片必须判为 ic 而非 connector；标签仅含类别，不被描述词“导通电阻/直流电阻”劫持；兼容英文分类标签
+        self.assertEqual(
+            classify_component_role("U17", "FUSB303BTMX", "X2QFN-12", ["通信接口芯片", "USB转换芯片"]),
+            "ic",
+        )
+        self.assertEqual(
+            classify_component_role("Q6", "2N7002DW", "SC-70-6", ["三极管/MOS管/晶体管", "场效应管(MOSFET)"]),
+            "other",
+        )
+        self.assertEqual(
+            classify_component_role("U20", "TPS22917DBVR", "SOT-23-6", ["电源管理", "功率电子开关"]),
+            "ic",
+        )
+        self.assertEqual(
+            classify_component_role("L6", "BLM18KG601SN1D", "L0603", ["磁珠/滤波器/EMI优化", "磁珠"]),
+            "inductor",
+        )
+        self.assertEqual(
+            classify_component_role("PR61", "0603WAF220KT5E", "R0603", ["Resistors", "Chip Resistor - Surface Mount"]),
+            "resistor",
+        )
+        self.assertEqual(
+            classify_component_role("AC28", "CL05B104KO5NNNC", "C0402", ["Capacitors", "SMD"]),
+            "capacitor",
+        )
+        self.assertEqual(
+            classify_component_role("AFB12", "BLM18PG121SN1D", "L0603", ["Bead/Filter/EMI Optimization", "Ferrite Beads"]),
+            "inductor",
+        )
+        self.assertEqual(
+            classify_component_role("PU10", "RT9624FGQW", "TDFN-8", ["电源芯片", "栅极驱动IC"]),
+            "ic",
+        )
+
+        # 3. 圆形板框（CIRCLE, cx, cy, r_mil）精确换算直径 mm
+        bounds = _extract_poly_bounds_mm(["CIRCLE", 0, 0, 2874.01575])
+        self.assertIsNotNone(bounds)
+        min_x, min_y, max_x, max_y = bounds
+        self.assertAlmostEqual(max_x - min_x, 146.0, places=2)
+        self.assertAlmostEqual(max_y - min_y, 146.0, places=2)
+
+        # 4. 电源轨误判剔除与负载开关电源轨保留
+        for fake_rail in ("FB_VCCSM", "VDDQ_EN", "+VCC1P05_PROC_EN", "+VCC1P8_PROC_PGD", "VCCST_OVERRIDE"):
+            self.assertFalse(is_power_net(fake_rail), f"{fake_rail} 不应被视为电源轨")
+        for real_sw_rail in ("3V3_EXT_SW", "CAM_DOVDD_2V8_SW", "LCD_CTP_3V3_SW", "TF_VDD_3V3_SW"):
+            self.assertTrue(is_power_net(real_sw_rail), f"{real_sw_rail} 应保留为电源轨")
+
+        # 5. 高速差分线不得混入 UART，真实 TX1/RXD/TXD 保留
+        for hs in ("DDI2_TX0_DN", "EXP_A_RX_0_DP", "LAN1_TX0-", "RX1_N", "TX2_P"):
+            self.assertTrue(bool(_DIFF_OR_HS_RE.search(hs)), f"{hs} 应被识别为高速/差分")
+        for uart in ("TX1", "RXD", "TXD", "ESP32S31_UART0_TXD", "CH343P_RXD"):
+            self.assertTrue(bool(_UART_RE.search(uart)) and not bool(_DIFF_OR_HS_RE.search(uart)))
+
+    def test_pad_spatial_index_matches_bruteforce(self):
+        import math
+        import random
+
+        rng = random.Random(20261219)
+        pads = [
+            Pad(
+                designator=f"U{i // 4}",
+                pad_num=str(i % 4 + 1),
+                net=f"NET_{rng.randint(0, 18)}",
+                layer_id=rng.choice([1, 2, 12]),
+                x_mm=rng.uniform(0.0, 25.0),
+                y_mm=rng.uniform(0.0, 25.0),
+                width_mm=rng.uniform(0.25, 1.8),
+                height_mm=rng.uniform(0.25, 1.8),
+            )
+            for i in range(180)
+        ]
+        sidx = _PadSpatialIndex(pads, cell_mm=2.0)
+
+        for pad in pads:
+            best_edge = float("inf")
+            best_center = float("inf")
+            best_near = None
+            r0 = _pad_radius_mm(pad)
+            for other in pads:
+                if other.net == pad.net or (other.designator == pad.designator and other.pad_num == pad.pad_num):
+                    continue
+                if not _layers_conflict(pad.layer_id, other.layer_id):
+                    continue
+                dist = math.hypot(pad.x_mm - other.x_mm, pad.y_mm - other.y_mm)
+                edge = dist - r0 - _pad_radius_mm(other)
+                if (edge, dist) < (best_edge, best_center):
+                    best_edge = edge
+                    best_center = dist
+                    best_near = f"{other.designator}.{other.pad_num}({other.net})"
+            got_edge, got_center, got_near = sidx.nearest_foreign_clearance(pad)
+            self.assertAlmostEqual(got_edge, round(max(best_edge, 0.0), 3), places=3)
+            self.assertAlmostEqual(got_center, round(best_center, 3), places=3)
+            self.assertEqual(got_near, best_near)
 
 
 if __name__ == "__main__":

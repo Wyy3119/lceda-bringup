@@ -49,7 +49,12 @@ def decode_resistance_ohm(text: str) -> Optional[float]:
         unit = m2.group(2)
         return val * (1_000.0 if unit == "K" else 1_000_000.0 if unit == "M" else 1.0)
 
-    # 3. 常见贴片电阻料号（如 0603WAF5101T5E / 0402WGF4701TCE / RC0603FR-0710KL）
+    # 3. 常见贴片电阻料号（如 0603WAF5101T5E / 0402WGF4701TCE / RC0603FR-0710KL / RC0201JR-074K7L）
+    m_yageo = re.search(r"RC\d{4}[A-Z]{2}-\d{2}(\d+(?:\.\d+)?)([KMR])(\d*)[A-Z]?$", s)
+    if m_yageo:
+        head, unit, tail = m_yageo.group(1), m_yageo.group(2), m_yageo.group(3)
+        val = float(f"{head}.{tail}") if tail else float(head)
+        return val * (1_000.0 if unit == "K" else 1_000_000.0 if unit == "M" else 1.0)
     m_eia4 = re.search(r"(?:WAF|WGF|WAJ|WGJ|W8F|W4F|F)(\d{3})(\d)(?:[A-Z]|$)", s)
     if m_eia4:
         sig, exp = int(m_eia4.group(1)), int(m_eia4.group(2))
@@ -86,16 +91,16 @@ def classify_component_role(
         return "crystal"
     if re.match(r"^LED\d+", des) or "发光二极管" in joined or "LED" in tags:
         return "led"
-    if re.match(r"^(R|RN)\d+", des) or "电阻" in joined:
+    if re.match(r"^(R|RN)\d+", des) or "电阻" in joined or "RESISTOR" in joined:
         return "resistor"
-    if re.match(r"^C\d+", des) or "电容" in joined or "MLCC" in joined:
+    if re.match(r"^C\d+", des) or "电容" in joined or "CAPACITOR" in joined or "MLCC" in joined:
         return "capacitor"
-    if re.match(r"^L\d+", des) or "电感" in joined:
+    if re.match(r"^L\d+", des) or "电感" in joined or "INDUCTOR" in joined or "磁珠" in joined or "FERRITE BEAD" in joined:
         return "inductor"
-    if re.match(r"^(J|P|CN|CON|USB|H)\d+", des) or any(k in joined for k in ("连接器", "排针", "排母", "TYPE-C", "USB", "端子")):
-        return "connector"
-    if re.match(r"^(U|IC)\d+", des):
+    if re.match(r"^(U|IC)\d+", des) or any(k in joined for k in ("电源芯片", "驱动IC", "接口芯片", "单片机", "MCU", "GATE DRIVER")):
         return "ic"
+    if re.match(r"^(J|P|CN|CON|USB|H)\d+", des) or any(k in joined for k in ("连接器", "排针", "排母", "TYPE-C", "USB", "端子", "CONNECTOR", "RECEPTACLE")):
+        return "connector"
     return "other"
 
 
@@ -167,6 +172,10 @@ def _extract_poly_bounds_mm(path_arr: Any) -> Optional[Tuple[float, float, float
     if isinstance(path_arr[0], str) and path_arr[0].upper() == "R" and len(path_arr) >= 5:
         x0, y0, w, h = (float(path_arr[i]) * MIL_TO_MM for i in (1, 2, 3, 4))
         return (min(x0, x0 + w), min(y0, y0 - h), max(x0, x0 + w), max(y0, y0 - h))
+    if isinstance(path_arr[0], str) and path_arr[0].upper() == "CIRCLE" and len(path_arr) >= 4:
+        cx, cy, r = (float(path_arr[i]) * MIL_TO_MM for i in (1, 2, 3))
+        r = abs(r)
+        return (cx - r, cy - r, cx + r, cy + r)
 
     xs: List[float] = []
     ys: List[float] = []
@@ -429,10 +438,6 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
             value = dev_spec.value
 
         tags = list(dev_spec.tags) if dev_spec else []
-        if dev_spec and dev_spec.description:
-            tags_for_role = tags + [dev_spec.description]
-        else:
-            tags_for_role = tags
         fp_uuid = (
             attrs.get("Footprint")
             or str(inline_attrs.get("Footprint", "") or c.get("footprint", "") or "")
@@ -441,7 +446,8 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
         fp_entry = footprints.get(fp_uuid, {})
         fp_title = str(fp_entry.get("title", ""))
 
-        role = classify_component_role(designator, part_number or value, fp_title, tags_for_role)
+        # 仅用器件分类标签（tags）判定角色，避免规格描述中的“导通电阻/直流电阻”误将 MOS/开关IC/磁珠判为 resistor
+        role = classify_component_role(designator, part_number or value, fp_title, tags)
         ohm = decode_resistance_ohm(value) or decode_resistance_ohm(part_number) if role == "resistor" else None
 
         cx_mil = float(c.get("x", 0.0))
