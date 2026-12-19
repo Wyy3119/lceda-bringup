@@ -39,7 +39,7 @@ lceda-bringup/
 │   ├── drc_runner.py       # 嘉立创 lceda-pro CLI 原生无头严格 DRC 门禁封装（Fail-Closed）
 │   ├── live_eda.py         # 嘉立创原生画布联动（净化图层/高亮网络/器件定位/导出 PNG 与 3D）
 │   ├── mcp_server.py       # 标准 JSON-RPC 2.0 Stdio MCP Server（8 工具）
-│   ├── llm_client.py       # 零依赖多模型厂商适配器（Gemini / GLM / Qwen / DeepSeek）
+│   ├── llm_client.py       # 零依赖多模型厂商适配器（10 家厂商）
 │   └── cli.py              # 统一命令行入口 `lceda-bringup`
 ├── SKILL.md                # AI Coding Agent 即装即用技能定义文件
 ├── cases/                  # 3 套完全公开原创 .eprj3 演示工程与验收说明
@@ -49,7 +49,7 @@ lceda-bringup/
 ├── scripts/
 │   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
 │   ├── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
-│   └── benchmark_models.py    # 多模型厂商（Gemini/GLM/Qwen/DeepSeek）同任务兼容评测脚本
+│   └── benchmark_models.py    # 多模型厂商（10 家厂商）同任务兼容评测脚本
 ├── tests/                  # 自动化单元测试（25/25 unittest）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
