@@ -12,30 +12,31 @@
 | **A4** | 故障现象反向链路追踪 | 输入如 `3V3 短路`、`3.3V 没电压`、`I2C 无响应`、`USB 无法识别` 或位号/网名，沿网表与电源树追踪关联器件与焊盘坐标并按维修优先级排序 | ✅ 已通过（M2） | `fault_tracer.py` + `tests/test_m2_viewer_and_tracer.py` 全通过；实板反查 `3V3 短路` 精准按 `C1→C11→C12→...→U4` 排序，反查 `3.3V 没电压` 完整溯源 `VBUS → F1 → +5V → U4 → +3V3` 与 `R3/R4(5.1kΩ)` |
 | **A5** | 交互式 2D 点测与排错网页看板 | 零依赖单文件 HTML/SVG，支持点击工单步骤或输入故障关键词在 PCB 板图上实时高亮目标焊盘、红黑表笔落点与嫌疑器件序号 | ✅ 已通过（M2 + V4 配色升级） | `board_viewer.py` + `lceda-bringup view` 升级为嘉立创专业版 V4 高对比配色与浅色工业工具栏（支持一键深色模式），离线支持缩放平移、图层开关、表笔避让标注与症状搜索 |
 | **A6** | `lceda-pro` CLI 原生 DRC 门禁与画布联动 | 封装本机 `lceda-pro` CLI（原生无头严格 DRC + 原生画布图层净化/网络高亮/器件缩放聚焦/PNG 与 3D `.obj` 导出），失败/缺失时 Fail-Closed 阻断 | ✅ 已通过（真机 V4.1.78 实测） | 本机 `lceda-pro.exe` V4.1.78 实弹通过：49 网络 `.epro2` 无头严格 DRC（`passed=true`）；`lceda-bringup live` 在 140 器件官方示例板实测净化辅助层、高亮 `3V3`/`IIC-SDA`、选中 `U1` 导出 `317 KB` 原生快照，并导出真实 `board_A_3d.obj`（17,200 顶点）/`board_B_3d.obj`（63,822 顶点） |
-| **A7** | 标准 MCP Server、DFT 针床底板与多模型对接 | 零依赖 JSON-RPC 2.0 Stdio MCP Server（8 工具）、DFT 间隙求解与 1:1 Pogo-Pin 测试底板 `.eprj3` 零偏移生成、多厂商大模型统一适配 | ✅ 已通过（真机 + 10 厂商在线实测） | 16 探针 1:1 针床 `.eprj3` 经真机 `lceda-pro.exe` V4.1.78 实弹打开原生渲染（`compCount=16 / padCount=24 / netCount=16 / drcPassed=true`，最大偏移 `0.00012 mm`）；10 家全球/国产模型厂商（Gemini/GLM/Qwen/DeepSeek/Spark/Hunyuan/Kimi/MiniMax/StepFun/MiMo）同任务实测全部 **4/4** 真实位号命中；全量 **31/31** 单测通过 |
+| **A7** | 标准 MCP Server、DFT 针床底板与多模型对接 | 零依赖 JSON-RPC 2.0 Stdio MCP Server（8 工具）、DFT 间隙求解与 1:1 Pogo-Pin 测试底板 `.eprj3` 零偏移生成、多厂商大模型统一适配 | ✅ 已通过（真机 + 10 厂商在线实测） | 16 探针 1:1 针床 `.eprj3` 经真机 `lceda-pro.exe` V4.1.78 实弹打开原生渲染（`compCount=16 / padCount=24 / netCount=16 / drcPassed=true`，最大偏移 `0.00012 mm`）；10 家全球/国产模型厂商同版本（`v0.7.0` / `f3ce5fe`）单次批跑 **10/10** 全通过（9 家命中 **4/4**，Spark 命中 **3/4**，脱敏 JSON 见 [docs/benchmarks/model_compat_v0.7.0.json](docs/benchmarks/model_compat_v0.7.0.json)）；全量 **31/31** 单测通过 |
 | **A8** | ≥ 3 个可公开复现的 `.eprj3` 案例与演示视频 | 仓库内置至少 3 套独立 `.eprj3` 测试案例，任一环境 `git clone` 后均可一键复现全部指标，并附操作演示视频 | ✅ 已通过（案例/10 厂商/视频全就绪） | `cases/` 已内置 4 套原创 V4.1 `.eprj3` 案例与一键复现脚本 `scripts/run_cases_demo.py`，经真机 `lceda-pro` 打开校验与 9 块公开/官方工程盲测加固；全量 **31/31** 单测通过；1080p 演示视频已公开发布：[抖音](https://www.douyin.com/video/7720880205228707098) |
 
-## 二、多模型厂商同任务兼容性实测记录（2026-12-18 ~ 2026-12-19，10/10 全通过）
+## 二、多模型厂商同任务兼容性实测记录（`v0.7.0` / `f3ce5fe`，2026-12-20 单次批跑，10/10 全通过）
 
-- **复现命令**：`PYTHONPATH=src python scripts/benchmark_models.py --providers gemini,zhipu,qwen,deepseek,spark,hunyuan,kimi,minimax,stepfun,mimo`
+- **脱敏原始日志**：[docs/benchmarks/model_compat_v0.7.0.json](docs/benchmarks/model_compat_v0.7.0.json)（经 `.env` 全值与密钥正则扫描 0 泄露）
+- **复现命令**：`PYTHONPATH=src python scripts/benchmark_models.py --providers gemini,zhipu,qwen,deepseek,spark,hunyuan,kimi,minimax,stepfun,mimo --out-dir demo_out/final_10`
 - **统一测试工程**：`cases/02_esp32_typec_pitfalls/esp32_typec_pitfalls.eprj3`
 - **统一故障任务**：`USB 无法识别`
 - **本地确定性引擎基准嫌疑位号**：`R1`, `J1`, `U1`, `U2`（均附带精确焊盘坐标、阻值与规则 ID `IF-04` / `PWR-01`）
 
-| 模型厂商 | 实测模型 | 实测状态 | 耗时 (s) | 真实位号命中 | 实测结论摘要 |
+| 模型厂商 | 实测模型 | 实测状态 | 耗时 (s) | 真实位号命中 | 实测结论摘要（2026-12-20 统一批跑） |
 |---|---|---|---:|---|---|
-| **Google (Gemini)** | `gemini-3.5-flash-lite` | ✅ 通过 | `8.52` | **`4/4`** (`R1, J1, U1, U2`) | 精准点出 `J1` 各引脚坐标、`R1` 共用 CC 下拉缺陷（改两颗独立 5.1 kΩ 接 GND 参考 `J2.2`）、`U1` 补 100 nF 退耦与 `U2` Pin4/5 核查，零幻觉位号 |
-| **智谱 AI (GLM)** | `glm-4-flash` | ✅ 通过 | `7.36` | **`4/4`** (`R1, J1, U1, U2`) | 完整给出断电防冒烟步骤并命中全部 4 个真实位号与器件型号（`0603WAF5101T5E` / `TYPE-C-6P-SMD` / `AMS1117-3.3` / `ESP32-S3-WROOM`），零幻觉位号 |
-| **阿里通义千问 (Qwen)** | `qwen-plus` | ✅ 通过 | `13.78` | **`4/4`** (`R1, J1, U1, U2`) | 按 P0 优先级首步直击 `R1` 引脚 `1A/1B` 共用 CC1/CC2 致命错并给出独立飞线方案，同时核验 `J1.5/J1.6 ↔ U2.4/U2.5` 导通与 `VBUS/U1` 电压，零幻觉位号 |
-| **DeepSeek** | `deepseek-chat` | ✅ 通过 | **`2.06`** | **`4/4`** (`R1, J1, U1, U2`) | 2.06 s 极速输出 4 步可落地排障单，精准引用规则 `IF-04`/`PWR-01` 与全部实测坐标（`R1`、`J2.2`、`J1.2~6`、`U2.4/5`、`U1.3`），零幻觉位号 |
-| **讯飞星火 (Spark)** | `spark-x2.6-4b` | ✅ 通过 | `4.89` | **`4/4`** (`R1, J1, U1, U2`) | 2026-12-19 官方直连（关闭思考模式 `enable_thinking: false`）：首步提醒断电防冒烟，精准点出 `R1` 共用 `USB_CC1/USB_CC2` 需拆为两颗独立 5.1 kΩ 下拉、`J1` 焊盘连锡检查及 `U1`/`U2` 供电与差分脚虚焊核查，零幻觉位号 |
-| **腾讯混元 (Hunyuan)** | `hy4-flash` | ✅ 通过 | `4.36` | **`4/4`** (`R1, J1, U1, U2`) | 2026-12-19 腾讯云 TokenHub（`thinking: disabled`）：精准报出 `R1 (14.0,14.0)` `1A/1B` 共接 P0 问题、`J1.3~6` 与 `J2.2 (48.54,8.0)` 测量点及 `U2.4/5`/`U1.3`，零幻觉位号 |
-| **月之暗面 (Kimi)** | `kimi-k3` | ✅ 通过 | `7.75` | **`4/4`** (`R1, J1, U1, U2`) | 2026-12-19 经腾讯云 TokenHub 兼容网关（`thinking: disabled` + `temperature: 0.6`）：清晰分层给出断电通断、CC 对地 5.1 kΩ 实测、DP/DM 通路验证与 `U1.3` 100 nF 补电容建议，零幻觉位号 |
-| **MiniMax** | `minimax-m3` | ✅ 通过 | **`3.31`** | **`4/4`** (`R1, J1, U1, U2`) | 2026-12-19 经腾讯云 TokenHub 兼容网关（`thinking: disabled`）：3.31 s 极速输出限流防冒烟测点（`J1.2—J2.2`）、`R1` 双路独立 5.1 kΩ 整改及 `U2.4/5`/`U1.3` 核查，零幻觉位号 |
-| **阶跃星辰 (StepFun)** | `step-5` | ✅ 通过 | `18.28` | **`4/4`** (`R1, J1, U1, U2`) | 2026-12-19 经腾讯云 TokenHub 兼容网关（`thinking: disabled`, `max_tokens: 4096`）：完整覆盖全部 5 个 `J1` 焊盘对 `J2.2` 防短路检查、`R1` 整改、`U1.3` 退耦与 `U2.4/5` 核查，零幻觉位号 |
-| **小米 (MiMo)** | `mimo-v2.6-flash` | ✅ 通过 | `13.12` | **`4/4`** (`R1, J1, U1, U2`) | 2026-12-19 经腾讯云 TokenHub 兼容网关：精确引用器件料号 `0603WAF5101T5E` / `AMS1117-3.3`、全部实测坐标及复测 5.1 kΩ 验收动作，零幻觉位号 |
+| **Google (Gemini)** | `gemini-3.5-flash-lite` | ✅ 通过 | `3.23` | **`4/4`** (`R1, J1, U1, U2`) | 完整报出 `J1.2~6`、`R1 (14.0,14.0)` `1A/1B` 共接缺陷、`U2.4/5` 与 `U1.3` 坐标（末尾因输出上限略有截断，不影响 4/4 位号与核心步骤） |
+| **智谱 AI (GLM)** | `glm-4-flash` | ✅ 通过 | `7.66` | **`4/4`** (`R1, J1, U1, U2`) | 完整 5 步断电防冒烟排障，准确覆盖 `R1`/`J1`/`U1`/`U2` 位号与型号 |
+| **阿里通义千问 (Qwen)** | `qwen-plus` | ✅ 通过 | `15.20` | **`4/4`** (`R1, J1, U1, U2`) | 按 P0 首步直击 `R1` 共接并给出独立 5.1 kΩ 拆分方案，覆查 `J1.3~6` 与 `U2.4/5`（末尾略有截断） |
+| **DeepSeek** | `deepseek-chat` | ✅ 通过 | **`1.69`** | **`4/4`** (`R1, J1, U1, U2`) | `1.69 s` 极速输出 4 步可落地排障单，精准引用 `PWR-01`、`J2.2` 参考地及全部实测坐标 |
+| **讯飞星火 (Spark)** | `spark-x2.6-4b` | ✅ 通过 | `3.44` | `3/4` (`R1, J1, U1`) | 官方直连（`enable_thinking: false`）：准确覆盖 `R1` 独立下拉、`J1` 焊盘/`J1.5~6` 与 `U1` 供电，本次未显式提及 `U2` |
+| **腾讯混元 (Hunyuan)** | `hy4-flash` | ✅ 通过 | `3.34` | **`4/4`** (`R1, J1, U1, U2`) | 腾讯云 TokenHub（`thinking: disabled`）：完整覆盖 `R1`/`J2.2`/`J1.3~6`/`U2.4~5`/`U1.3` 及 100 nF 退耦建议 |
+| **月之暗面 (Kimi)** | `kimi-k3` | ✅ 通过 | `9.77` | **`4/4`** (`R1, J1, U1, U2`) | 腾讯云 TokenHub（`thinking: disabled`, `temperature: 0.6`）：分层输出 `R1`、`J1` 通断判定、`U2.4~5` 与 `U1.3` 测前防短路 |
+| **MiniMax** | `minimax-m3` | ✅ 通过 | `2.97` | **`4/4`** (`R1, J1, U1, U2`) | 腾讯云 TokenHub（`thinking: disabled`）：`2.97 s` 极速输出限流防冒烟、`R1` 拆改独立 5.1 kΩ、`J1`/`U1`/`U2` 排查与 100 nF 退耦 |
+| **阶跃星辰 (StepFun)** | `step-5` | ✅ 通过 | `11.14` | **`4/4`** (`R1, J1, U1, U2`) | 腾讯云 TokenHub（`thinking: disabled`, `max_tokens: 4096`）：完整 5 步覆盖 `J2.2`、`J1.2~6`、`R1`、`U1.3`、`U2.4~5` |
+| **小米 (MiMo)** | `mimo-v2.6-flash` | ✅ 通过 | `12.77` | **`4/4`** (`R1, J1, U1, U2`) | 腾讯云 TokenHub：完整 4 步覆盖 `R1` 改接、`J1.2~6`、`U2.4~5`、`U1.3` 及 `PWR-01` 退耦补电容 |
 
-> 结论：本地确定性引擎已完成全部 `.eprj3` 网表解析、阻值解码、规则审计与焊盘坐标计算，大模型仅作为可选自然语言解读层；**10 家独立模型厂商**（5 家官方直连 + 腾讯混元官方 TokenHub + 4 家经腾讯云 TokenHub 兼容网关调用）在同工程同任务下均实现 **100%（4/4）真实位号命中、零幻觉位号编造**。
+> 结论：本地确定性引擎已完成全部 `.eprj3` 网表解析、阻值解码、规则审计与焊盘坐标计算，大模型仅作为可选自然语言解读层；在 **同一版本 `v0.7.0`（`f3ce5fe`）**、同一测试工程与同一故障词下，**10 家独立模型厂商全部一次跑通（`ok: true`）**，其中 9 家命中 `4/4` 真实位号、讯飞星火命中 `3/4`（`R1, J1, U1`），脱敏原始输出详见 [docs/benchmarks/model_compat_v0.7.0.json](docs/benchmarks/model_compat_v0.7.0.json)。
 
 ## 三、验收记录日志
 

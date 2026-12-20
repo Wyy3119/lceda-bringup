@@ -130,22 +130,22 @@ PYTHONPATH=src python -m lceda_bringup mcp
 
 ---
 
-## 多模型厂商同任务兼容性实测（10/10 全通过）
+## 多模型厂商同任务兼容性实测（10/10 全通过 · 单版本复现日志已落盘）
 
-在公开缺陷板 [`cases/02_esp32_typec_pitfalls`](cases/02_esp32_typec_pitfalls) 上执行同一排障任务（`USB 无法识别`，基准嫌疑位号 `R1, J1, U1, U2`），一键运行 `PYTHONPATH=src python scripts/benchmark_models.py` 实测结果如下（详情见 [ACCEPTANCE.md](ACCEPTANCE.md)）：
+在公开缺陷板 [`cases/02_esp32_typec_pitfalls`](cases/02_esp32_typec_pitfalls) 上执行同一排障任务（`USB 无法识别`，基准嫌疑位号 `R1, J1, U1, U2`）。以下为 **`v0.7.0`（`f3ce5fe`，2026-12-20）同版本一次性批跑**结果，完整脱敏原始 JSON 见 [docs/benchmarks/model_compat_v0.7.0.json](docs/benchmarks/model_compat_v0.7.0.json)（详表见 [ACCEPTANCE.md](ACCEPTANCE.md)）：
 
 | 模型厂商 | 实测模型 | 接入方式 | 状态 | 耗时 (s) | 真实位号命中 |
 |---|---|---|---:|---:|---|
-| Google (Gemini) | `gemini-3.5-flash-lite` | 官方直连 | ✅ 通过 | `8.52` | **`4/4`**（零幻觉） |
-| 智谱 AI (GLM) | `glm-4-flash` | 官方直连 | ✅ 通过 | `7.36` | **`4/4`**（零幻觉） |
-| 阿里通义千问 (Qwen) | `qwen-plus` | 官方直连 | ✅ 通过 | `13.78` | **`4/4`**（零幻觉） |
-| DeepSeek | `deepseek-chat` | 官方直连 | ✅ 通过 | **`2.06`** | **`4/4`**（零幻觉） |
-| 讯飞星火 (Spark) | `spark-x2.6-4b` | 官方直连（讯飞星辰 MaaS） | ✅ 通过 | `4.89` | **`4/4`**（零幻觉） |
-| 腾讯混元 (Hunyuan) | `hy4-flash` | 官方平台（腾讯云 TokenHub） | ✅ 通过 | `4.36` | **`4/4`**（零幻觉） |
-| 月之暗面 (Kimi) | `kimi-k3` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `7.75` | **`4/4`**（零幻觉） |
-| MiniMax | `minimax-m3` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `3.31` | **`4/4`**（零幻觉） |
-| 阶跃星辰 (StepFun) | `step-5` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `18.28` | **`4/4`**（零幻觉） |
-| 小米 (MiMo) | `mimo-v2.6-flash` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `13.12` | **`4/4`**（零幻觉） |
+| Google (Gemini) | `gemini-3.5-flash-lite` | 官方直连 | ✅ 通过 | `3.23` | **`4/4`** (`R1, J1, U1, U2`) |
+| 智谱 AI (GLM) | `glm-4-flash` | 官方直连 | ✅ 通过 | `7.66` | **`4/4`** (`R1, J1, U1, U2`) |
+| 阿里通义千问 (Qwen) | `qwen-plus` | 官方直连 | ✅ 通过 | `15.20` | **`4/4`** (`R1, J1, U1, U2`) |
+| DeepSeek | `deepseek-chat` | 官方直连 | ✅ 通过 | **`1.69`** | **`4/4`** (`R1, J1, U1, U2`) |
+| 讯飞星火 (Spark) | `spark-x2.6-4b` | 官方直连（讯飞星辰 MaaS） | ✅ 通过 | `3.44` | `3/4` (`R1, J1, U1`) |
+| 腾讯混元 (Hunyuan) | `hy4-flash` | 官方平台（腾讯云 TokenHub） | ✅ 通过 | `3.34` | **`4/4`** (`R1, J1, U1, U2`) |
+| 月之暗面 (Kimi) | `kimi-k3` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `9.77` | **`4/4`** (`R1, J1, U1, U2`) |
+| MiniMax | `minimax-m3` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `2.97` | **`4/4`** (`R1, J1, U1, U2`) |
+| 阶跃星辰 (StepFun) | `step-5` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `11.14` | **`4/4`** (`R1, J1, U1, U2`) |
+| 小米 (MiMo) | `mimo-v2.6-flash` | 腾讯云 TokenHub 兼容网关 | ✅ 通过 | `12.77` | **`4/4`** (`R1, J1, U1, U2`) |
 
 ---
 

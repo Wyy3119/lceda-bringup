@@ -1,0 +1,231 @@
+{
+  "schema_version": "1.0",
+  "run_at": "2026-12-20T11:11:28+08:00",
+  "repo_version": "0.7.0",
+  "git_commit": "f3ce5fe",
+  "command": "PYTHONPATH=src python scripts/benchmark_models.py --providers gemini,zhipu,qwen,deepseek,spark,hunyuan,kimi,minimax,stepfun,mimo --out-dir demo_out/final_10",
+  "network_note": "gemini routed via HTTPS_PROXY=http://127.0.0.1:10808; domestic providers connected directly via NO_PROXY",
+  "project": "cases/02_esp32_typec_pitfalls/esp32_typec_pitfalls.eprj3",
+  "symptom": "USB 无法识别",
+  "expected_designators": [
+    "R1",
+    "J1",
+    "U1",
+    "U2"
+  ],
+  "passed_count": 10,
+  "total_count": 10,
+  "passed_providers": [
+    "gemini",
+    "zhipu",
+    "qwen",
+    "deepseek",
+    "spark",
+    "hunyuan",
+    "kimi",
+    "minimax",
+    "stepfun",
+    "mimo"
+  ],
+  "results": [
+    {
+      "ok": true,
+      "provider": "gemini",
+      "display_name": "Google (Gemini)",
+      "model": "gemini-3.5-flash-lite",
+      "elapsed_sec": 3.234,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "**安全提示：** 开始测量前请务必切断电源，防止带电操作引起短路或冒烟损坏器件。\n\n1. **检查接口与焊盘：** \n   断电状态下，使用万用表检查接口 `J1`（坐标 `(8.0, 22.0) mm`），核查 `VBUS`（焊盘 2，坐标 `(7.0, 22.0) mm`）、`USB_CC1`（焊盘 3，坐标 `(8.5, 22.0) mm`）、`USB_CC2`（焊盘 4，坐标 `(10.0, 22.0) mm`）及 `USB_DP`（焊盘 5，坐标 `(11.5, 22.0) mm`）和 `J1.6`（坐标 `(13.0, 22.0) mm`）的 `USB_DM` 是否存在连锡或虚焊。\n\n2. **排查 CC 下拉电阻设计缺陷：**\n   定位到电阻 `R1`（坐标 `(14.0, 14.0) mm`，阻值 `5100.0 Ω`），检查其引脚 `1A`（`USB_CC1`，坐标 `(13.2, 14.3) mm`）和 `1B`（`USB_CC2`，坐标 `(13.2, 13.7) mm`）。根据规范，`USB_CC1` 与 `USB_CC2` 严禁共用单颗下拉电阻 `R1`，需修改设计为各自独立接 5.1 kΩ 到 GND。\n\n3. **测量主控与稳压器连线：**\n   使用万用表蜂鸣档，测试 `U2`（ESP32-S3-WROOM，坐标 `(46.0, 22.0) mm`）的 `USB_DP` 引脚 4（坐标 `(41.0, 19.5) mm`）和 `USB_DM` 引脚 5（坐标 `(41.0, 17.0) mm`）到 `J1` 的对应通路是否正常；同时检查 `U1`（AMS1117-3.3，坐标 `(24.0, 32.0) mm`）的 `VBUS` 引脚 3（坐标 `(26.3, 29.5) mm`）供电状态。\n\n4. **补加去耦电容：**\n   针对电源轨"
+    },
+    {
+      "ok": true,
+      "provider": "zhipu",
+      "display_name": "智谱 AI (GLM)",
+      "model": "glm-4-flash",
+      "elapsed_sec": 7.657,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "1. 安全断电：确保设备完全断电，拔掉电源插头，以防触电和冒烟。\n2. 检查R1：测量R1(0603WAF5101T5E)阻值，应为5.1 kΩ，否则更换R1。\n3. 检查J1：核查J1(TYPE-C-6P-SMD)焊盘连锡和线序交叉，确保无短路或错位。\n4. 检查U1：确认U1(AMS1117-3.3)供电轨VBUS电压稳定，电压异常则检查U1或电源。\n5. 检查U2：核查U2(ESP32-S3-WROOM)USB_DM和USB_DP引脚虚焊、方向和供电。"
+    },
+    {
+      "ok": true,
+      "provider": "qwen",
+      "display_name": "阿里通义千问 (Qwen)",
+      "model": "qwen-plus",
+      "elapsed_sec": 15.203,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "以下是面向实验台实操的 **3步快速排障指南**（聚焦最可能原因，按优先级排序）：\n\n---\n\n✅ **第1步：立即检查 R1（CC下拉电阻）——P0级致命错误**  \n- 定位 `R1`（坐标 ≈ 14.0, 14.0 mm；0603封装，标称5.1 kΩ）  \n- **用万用表二极管档/通断档测量：**  \n  - R1 引脚1A（USB_CC1）→ GND：应导通（≈5.1 kΩ）  \n  - R1 引脚1B（USB_CC2）→ GND：**也应导通** → ❌ 若此处导通，说明 R1 **错误地同时拉低 CC1 & CC2**（违反Type-C规范）  \n- ✅ **正确做法：** 拆除 R1，**分别焊接两颗独立 5.1 kΩ 电阻**：  \n  - R1A：USB_CC1 → GND（就近 J2.2 或其他GND焊盘）  \n  - R1B：USB_CC2 → GND（独立走线，严禁共用同一电阻）\n\n---\n\n✅ **第2步：目检 J1 Type-C接口焊点（高优先级物理缺陷）**  \n- 聚焦 `J1` 焊盘（坐标 8.0, 22.0 mm），重点检查：  \n  - **USB_DP（J1.5）与 USB_DM（J1.6）是否连锡/短路？**（间距仅1.5mm！）  \n  - **USB_CC1（J1.3）与 USB_CC2（J1.4）是否错位、虚焊或反贴？**  \n- ✅ 建议：用放大镜+镊子轻压焊点，同步用万用表测 DP/DM 对地阻值（应为开路或 >100kΩ）；若异常低阻，重焊 J1。\n\n---\n\n✅ **第3步：验证 U2（ESP32-S3）USB引脚供电与连接**  \n- 测 `U2` 的 USB_DP（Pin 4 @ 41.0, 19.5 mm）和 USB_DM（Pin 5 @ 41.0, 17.0 mm）：  \n  - 对 GND 电压应为 **0V（未插USB时）或 3.3V±0.3V（插USB且VBUS正常时）**  \n  - 若电压异常 → 回溯 `U1(AMS1117)` 输出是否稳定3.3"
+    },
+    {
+      "ok": true,
+      "provider": "deepseek",
+      "display_name": "DeepSeek",
+      "model": "deepseek-chat",
+      "elapsed_sec": 1.687,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "# USB 无法识别 排障指南（esp32_typec_pitfalls.epcb2）\n\n**安全提示**：全程断电测量，拔掉 USB 线；上电前先确认 VBUS 对 GND 无短路，避免冒烟。万用表以 J2.2（48.54, 8.0 mm）为 GND 参考。\n\n**步骤1 查 CC 下拉（首要嫌疑）**\n断电测 R1（14.0, 14.0 mm）焊盘 1A（USB_CC1）与 1B（USB_CC2）对 GND 阻值，应各约 5.1 kΩ。若两脚互通或仅一颗电阻共用，属 P0 违规，需将 CC1、CC2 各自独立接 5.1 kΩ 到 GND。\n\n**步骤2 查连接器连锡**\n测 J1 焊盘 3（CC1, 8.5, 22.0）、4（CC2, 10.0, 22.0）、5（DP, 11.5, 22.0）、6（DM, 13.0, 22.0）之间是否短路，并确认 2 脚 VBUS（7.0, 22.0）对 GND 不短。\n\n**步骤3 查数据线通断**\n测 J1.5 至 U2.4（41.0, 19.5）的 USB_DP、J1.6 至 U2.5（41.0, 17.0）的 USB_DM 是否导通，排除虚焊。\n\n**步骤4 上电验证**\n上电测 U1.3（26.3, 29.5）VBUS 电压稳定；按 PWR-01 建议在 VBUS 就近补 100 nF 退耦电容。"
+    },
+    {
+      "ok": true,
+      "provider": "spark",
+      "display_name": "讯飞星火 (Spark)",
+      "model": "spark-x2.6-4b",
+      "elapsed_sec": 3.438,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1"
+      ],
+      "explanation": "**安全提醒：测量前必须 fully 断电，操作时严禁带电接触焊点，防止元件冒烟或短路风险。**\n\n1. **核查CC下拉电阻**：重点检查R1（阻值5100Ω），确认其USB_CC1、USB_CC2引脚分别独立连接至GND，严禁共用单颗下拉电阻。\n2. **检查USB接口焊盘**：核对J1（TYPE-C-6P-SMD）对应焊盘（2~5号）连锡正常，线序无交叉。\n3. **验证供电稳定性**：确认U1（AMS1117-3.3）供电轨稳定，VBUS连接无异常。\n4. **测试USB信号**：断电后用工具检测J1.5（USB_DP，11.5,22.0）、J1.6（USB_DM，13.0,22.0）信号是否稳定输出。\n\n按上述步骤排查，定位USB无法识别的核心故障点。"
+    },
+    {
+      "ok": true,
+      "provider": "hunyuan",
+      "display_name": "腾讯混元 (Hunyuan)",
+      "model": "hy4-flash",
+      "elapsed_sec": 3.343,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "先断电再测量；上电前确认 USB_CC1/USB_CC2 未短接，避免冒烟或损坏接口。\n\n1. 查 CC 下拉：测 R1（14.0,14.0）焊盘 1A（13.2,14.3，USB_CC1）与 1B（13.2,13.7，USB_CC2）。当前 R1 为 5100 Ω，但 USB_CC1/USB_CC2 共用单颗下拉，需改为各自独立 5.1 kΩ 到 GND。\n\n2. 查 GND：以 J2.2（48.54,8.0）为 GND 参考，确认 R1 两端对 GND 的连通关系，排除共地异常。\n\n3. 查 Type-C 座 J1：测 J1.3（8.5,22.0，USB_CC1）、J1.4（10.0,22.0，USB_CC2）、J1.5（11.5,22.0，USB_DP）、J1.6（13.0,22.0，USB_DM），检查连锡、虚焊、线序交叉。\n\n4. 查主控侧：测 U2.4（41.0,19.5，USB_DP）、U2.5（41.0,17.0，USB_DM）与 J1 对应网络连通性。\n\n5. 查供电：测 U1.3（26.3,29.5，VBUS）与 J1.2（7.0,22.0，VBUS）；另注意 VBUS 到 U1 未检测到对地去耦电容，建议就近补加 100 nF。"
+    },
+    {
+      "ok": true,
+      "provider": "kimi",
+      "display_name": "月之暗面 (Kimi)",
+      "model": "kimi-k3",
+      "elapsed_sec": 9.766,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "**【安全提醒】**\n测量前务必断开 USB 线缆与外部电源，防止短路冒烟；仅在确认无短路后再上电验证。\n\n**【排障步骤】**\n\n1. **重点检查 R1 焊接（首要嫌疑）**  \n   断电后用万用表二极管档测量 R1（位号 R1，坐标 14.0,14.0mm）两端：1A 脚（13.2,14.3mm）应对应 USB_CC1，1B 脚（13.2,13.7mm）应对应 USB_CC2。  \n   **关键判定**：Type-C 规范要求 CC1/CC2 必须各自独立接 5.1kΩ 到 GND，严禁共用单颗电阻。若发现 R1 将 CC1/CC2 短接在一起，必须更换为两颗独立 5.1kΩ 电阻分别接地。\n\n2. **测量 J1 接口连通性**  \n   以 J2.2（48.54,8.0mm）为 GND 参考，用蜂鸣档检查 J1 各引脚：  \n   - J1.3（8.5,22.0mm，CC1）与 J1.4（10.0,22.0mm，CC2）之间不应导通  \n   - J1.5（11.5,22.0mm，DP）与 J1.6（13.0,22.0mm，DM）之间不应短路  \n   - 各引脚对 GND 不应有短路（除 CC 经 5.1kΩ 外）\n\n3. **检查 U2 主控焊接**  \n   目检或轻压测试 U2（ESP32-S3，46.0,22.0mm）引脚：确认 pin4（41.0,19.5mm，DP）与 pin5（41.0,17.0mm，DM）无虚焊、连锡。\n\n4. **上电前电源检查**  \n   测量 U1（AMS1117，24.0,32.0mm）pin3（26.3,29.5mm，VBUS）对 GND 无短路后，方可上电测试 5V 输入是否正常。"
+    },
+    {
+      "ok": true,
+      "provider": "minimax",
+      "display_name": "MiniMax",
+      "model": "minimax-m3",
+      "elapsed_sec": 2.969,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "1. **断电测量**：拔掉USB与电池，泄放VBUS电容后测电阻；先查J1焊盘连锡/短路，确认无短路再上电。防冒烟：限流供电，测到VBUS异常发热立即断电。  \n2. **优先查CC下拉**：测J1.3(8.5,22.0)与J1.4(10.0,22.0)到GND，二者应各约5.1 kΩ。现R1为5.1 kΩ却跨接CC1/CC2，拆除R1后分别补独立5.1 kΩ到GND。  \n3. **核验供电与数据线**：上电测J1.2(VBUS)、U1.3(26.3,29.5)及J2.2 GND(48.54,8.0)，检查稳定3.3 V、VBUS正常；再测J1.5/J1.6与U2.4/U2.5对应电压波形及通断。  \n4. **处理接口问题**：检查J1位置(8,22)及焊盘3/4/5/6连锡、虚焊、方向；清理后复测USB枚举。若VBUS有噪声，参照审计建议在U1附近补100 nF退耦电容。"
+    },
+    {
+      "ok": true,
+      "provider": "stepfun",
+      "display_name": "阶跃星辰 (StepFun)",
+      "model": "step-5",
+      "elapsed_sec": 11.141,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "1. **安全先行**：拔掉 USB，断电后用万用表电阻档测量；上电前确认无短路，建议限流上电，防止冒烟。  \n2. 以 **J2.2（GND）** 为地，分别测 **J1.3（USB_CC1）**、**J1.4（USB_CC2）** 对地电阻，正常应各约 **5.1 kΩ**；若两脚直连或仅靠 **R1** 共用下拉，按规则改为两颗独立 **5.1 kΩ** 电阻接 GND。  \n3. 检查 **R1（14.0,14.0）mm** 的 **1A/1B** 焊盘及 **J1.3/J1.4** 是否虚焊、连锡；同时测 **J1.2（VBUS）** 对 **J2.2（GND）** 是否短路。  \n4. 确认无短路后上电，测 **J1.2（VBUS）** 电压，并检查 **U1.3（VBUS）** 供电。  \n5. 断电测通断：**J1.5（USB_DP）→U2.4**、**J1.6（USB_DM）→U2.5**，排除虚焊/交叉后再插 USB 识别。"
+    },
+    {
+      "ok": true,
+      "provider": "mimo",
+      "display_name": "小米 (MiMo)",
+      "model": "mimo-v2.6-flash",
+      "elapsed_sec": 12.766,
+      "grounded_designators_expected": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "grounded_designators_hit": [
+        "R1",
+        "J1",
+        "U1",
+        "U2"
+      ],
+      "explanation": "**安全前提：断电、拔掉 Type-C 线后再用万用表测量；通电观察时注意防止短路冒烟，首次上电串 100 Ω 限流电阻。**\n\n1. **查 CC 下拉（首要嫌疑）**：测 R1（14.0,14.0）1A 脚(13.2,14.3)→USB_CC1、1B 脚(13.2,13.7)→USB_CC2，对地阻值应各为 5.1 kΩ；当前两网共用 R1(5100 Ω)，属 P0 违规，须拆掉 R1，CC1、CC2 各自独立接 5.1 kΩ 到 GND（参考地 J2.2 @ 48.54,8.0）。\n2. **查接口焊盘**：目检/蜂鸣档核对 J1 各脚：2 脚 VBUS(7.0,22.0)、3 脚 CC1(8.5,22.0)、4 脚 CC2(10.0,22.0)、5 脚 DP(11.5,22.0)、6 脚 DM(13.0,22.0)，排除连锡、线序交叉、虚焊。\n3. **测数据线通断**：J1.5 对 U2.4（41.0,19.5）、J1.6 对 U2.5（41.0,17.0）应导通，异常则补焊 U2 或补线。\n4. **查供电**：通电测 U1.3(26.3,29.5) 的 VBUS 电压；按 PWR-01 建议在 VBUS 就近补 100 nF 去耦电容后复测识别。"
+    }
+  ]
+}
