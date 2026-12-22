@@ -1,0 +1,1543 @@
+(function (root) {
+  'use strict';
+
+  const MIL_TO_MM = 0.0254;
+  const VERSION = '0.8.0';
+
+  const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
+  const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
+  const RE_NON_PWR_PREFIX = /^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|CTRL|PWM|LED|BTN|KEY|FB|EN|PG|PWRGD|PGOOD|SENSE|OVP|UVP|OCP|COMP|SS|SW|LX|BST|SYNC|MODE|VREF|REF|ISET|VSET|ALERT|FAULT)_/i;
+  const RE_NON_PWR_SUFFIX = /[_-](EN|FB|PG|PGD|PWRGD|PGOOD|OVERRIDE|OK|SENSE|SENS|SEL|CTL|CTRL|DET|STAT|MON|ALERT|FAULT|LX|BST|COMP|SS|LIM|ISEN|VSEN|REF|ADJ|TRIM|DRV|GATE|PWM|INT|IRQ|RST|RESET|DIS|SHDN|ON|OFF|FLAG|P|N)\d*$/i;
+  const RE_I2C = /(^|[_-])(I2C\d*_|IIC\d*_)?(SDA|SCL)\d*($|[_-])/i;
+  const RE_CAN_LOGIC = /(^|[_-])(FD)?CAN\d*[_-]?(TXD?|RXD?)\d*($|[_-])/i;
+  const RE_USB_CC = /(^|[_-])(USB|TYPEC|USBC)?[_-]?(CC[12])$/i;
+  const RE_BOOT = /(^|[_-])(BOOT\d*|STRAPPING)\d*$/i;
+  const RE_MAIN_PWR = /^[+-]?(VBUS|5V|V5|12V|24V|VBAT|VSYS|VIN)(?:[_-](?:IN|MAIN|RAW|FUSED|EXT))?$/i;
+  const RE_CLK = /(^|[_-])(CLK|SCLK|SCK|MCLK|BCLK|LRCLK|PCLK|XTAL|OSC|HSE|LSE|REFCLK|DQS|CK)([_-]|\d|$)/i;
+  const RE_HS_HINT = /(^|[_-])(DDI|HDMI|PCIE|EXP_|SATA|LAN\d*|ETH\d*|RGMII|SGMII|MIPI|LVDS|CSI|DSI|USB\d*_(?:TX|RX|DP|DM|D[+-])|DDR|DQ\d+|DQS|CLK|SCLK|SCK|XTAL|OSC|QSPI|SDIO|SPI\d*_(?:MOSI|MISO|IO\d))/i;
+
+  function isGndNet(n) {
+    return !!(n && RE_GND.test(n));
+  }
+
+  function isPowerNet(n) {
+    if (!n || isGndNet(n) || RE_NON_PWR_PREFIX.test(n) || RE_NON_PWR_SUFFIX.test(n)) return false;
+    return RE_POWER.test(n);
+  }
+
+  function inferRole(comp) {
+    const des = String(comp.designator || '').toUpperCase();
+    const name = String(comp.name || '');
+    const mpn = String(comp.mpn || '');
+    const fp = String(comp.footprint || '');
+    const tags = String(comp.tags || '');
+    const blob = [name, mpn, fp, tags].join(' ').toUpperCase();
+
+    if (/^(TP|TEST|P)\d*/.test(des) && /TP|TEST/.test(des + ' ' + blob)) return 'testpoint';
+    if (/^(U|IC)\d+/.test(des)) {
+      if (/AMS1117|LM1117|ME6211|RT9013|XC6206|SY8089|MP1584|TPS\d+|LM2596|XL4015|LDO|BUCK|BOOST|REGULATOR|稳压|电源芯片/.test(blob)) return 'regulator';
+      return 'ic';
+    }
+    if (/^Q\d+/.test(des)) return 'transistor';
+    if (/^D\d+/.test(des)) return 'diode';
+    if (/^L\d+|^FB\d+/.test(des)) return 'inductor';
+    if (/^F\d+/.test(des)) return 'protection';
+    if (/^(X|Y|OSC)\d+/.test(des)) return 'crystal';
+    if (/^(J|P|CN|CON|USB)\d+/.test(des)) return 'connector';
+    if (/^(R|PR|RN|MR)\d+/.test(des)) return 'resistor';
+    if (/^(C|PC|EC|MC)\d+/.test(des)) return 'capacitor';
+    if (/RESISTOR|电阻|CHIP RES/.test(tags.toUpperCase())) return 'resistor';
+    if (/CAPACITOR|电容|MLCC/.test(tags.toUpperCase())) return 'capacitor';
+    if (/INDUCTOR|FERRITE|电感|磁珠/.test(tags.toUpperCase())) return 'inductor';
+    if (/^RC\d{4}[A-Z]{1,2}/.test(mpn.toUpperCase())) return 'resistor';
+    return 'other';
+  }
+
+  function decodeOhm(raw) {
+    if (raw == null) return null;
+    const s = String(raw).trim().toUpperCase().replace(/\s+/g, '').replace(/Ω|OHM|OHMS/g, '');
+    if (!s) return null;
+    // Direct numeric with unit
+    let m = s.match(/^(\d+(?:\.\d+)?)(K|M|R)?$/);
+    if (m) {
+      const val = parseFloat(m[1]);
+      if (m[2] === 'K') return val * 1000;
+      if (m[2] === 'M') return val * 1e6;
+      return val;
+    }
+    // 5K1 / 4R7 / 5R1 style
+    m = s.match(/^(\d+)(K|M|R)(\d+)$/);
+    if (m) {
+      const num = parseFloat(m[1] + '.' + m[3]);
+      if (m[2] === 'K') return num * 1000;
+      if (m[2] === 'M') return num * 1e6;
+      return num;
+    }
+    // Uni-Royal 0603WAF5101T5E / Yageo RC0603FR-075K1L / 0402WGF4701TCE
+    m = s.match(/(?:WAF|WGF|WJF|WFF)(\d{3})(\d)[A-Z]/);
+    if (m) {
+      return parseInt(m[1], 10) * Math.pow(10, parseInt(m[2], 10));
+    }
+    m = s.match(/RC\d{4}[A-Z]{2}-?\d{2}(\d+)(R|K|M)(\d*)/);
+    if (m) {
+      const base = parseFloat(m[1] + (m[3] ? '.' + m[3] : ''));
+      if (m[2] === 'K') return base * 1000;
+      if (m[2] === 'M') return base * 1e6;
+      return base;
+    }
+    // Bare 3/4 digit EIA value like 472 / 5101
+    m = s.match(/^(\d{2,3})(\d)$/);
+    if (m && s.length <= 4) {
+      return parseInt(m[1], 10) * Math.pow(10, parseInt(m[2], 10));
+    }
+    return null;
+  }
+
+  function decodeCompOhm(comp) {
+    for (const field of [comp.value, comp.name, comp.mpn]) {
+      const v = decodeOhm(field);
+      if (v != null && isFinite(v) && v >= 0 && v <= 1e8) return v;
+    }
+    return null;
+  }
+
+  function dist(x1, y1, x2, y2) {
+    return Math.hypot(x2 - x1, y2 - y1);
+  }
+
+  function pointToSegDist(px, py, s) {
+    const dx = s.x2 - s.x1;
+    const dy = s.y2 - s.y1;
+    const l2 = dx * dx + dy * dy;
+    if (l2 < 1e-12) return Math.hypot(px - s.x1, py - s.y1);
+    const t = Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / l2));
+    return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
+  }
+
+  function pointInRing(px, py, ring) {
+    if (!ring || ring.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1];
+      const xj = ring[j][0], yj = ring[j][1];
+      const inter = ((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-15) + xi);
+      if (inter) inside = !inside;
+    }
+    return inside;
+  }
+
+  function pointInRegion(px, py, reg) {
+    if (!reg.rings || !reg.rings.length) return false;
+    const b = reg.bbox;
+    if (px < b[0] || px > b[2] || py < b[1] || py > b[3]) return false;
+    if (!pointInRing(px, py, reg.rings[0])) return false;
+    for (let i = 1; i < reg.rings.length; i++) {
+      if (pointInRing(px, py, reg.rings[i])) return false;
+    }
+    return true;
+  }
+
+  function ringBbox(ring) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < ring.length; i++) {
+      const x = ring[i][0], y = ring[i][1];
+      if (x < x0) x0 = x;
+      if (y < y0) y0 = y;
+      if (x > x1) x1 = x;
+      if (y > y1) y1 = y;
+    }
+    return [x0, y0, x1, y1];
+  }
+
+  function parsePolygonToRing(src, scaleToMm) {
+    const scale = scaleToMm || MIL_TO_MM;
+    if (!Array.isArray(src) || src.length < 4) return [];
+    const pts = [];
+    let i = 0;
+    let cx = 0, cy = 0;
+    if (typeof src[0] === 'number' && typeof src[1] === 'number') {
+      cx = src[0];
+      cy = src[1];
+      pts.push([cx * scale, cy * scale]);
+      i = 2;
+    }
+    while (i < src.length) {
+      const tok = src[i];
+      if (tok === 'L' || tok === 'M') {
+        i++;
+        while (i + 1 < src.length && typeof src[i] === 'number' && typeof src[i + 1] === 'number') {
+          cx = src[i];
+          cy = src[i + 1];
+          pts.push([cx * scale, cy * scale]);
+          i += 2;
+        }
+      } else if (tok === 'ARC') {
+        // ARC angle ex ey
+        if (i + 3 < src.length && typeof src[i + 1] === 'number') {
+          const ex = src[i + 2], ey = src[i + 3];
+          pts.push([ex * scale, ey * scale]);
+          cx = ex;
+          cy = ey;
+          i += 4;
+        } else {
+          i++;
+        }
+      } else if (tok === 'R') {
+        // R x y w h [rot]
+        if (i + 4 < src.length) {
+          const rx = src[i + 1], ry = src[i + 2], rw = src[i + 3], rh = src[i + 4];
+          pts.push([rx * scale, ry * scale], [(rx + rw) * scale, ry * scale], [(rx + rw) * scale, (ry + rh) * scale], [rx * scale, (ry + rh) * scale]);
+          i += (i + 5 < src.length && typeof src[i + 5] === 'number') ? 6 : 5;
+        } else {
+          i++;
+        }
+      } else if (tok === 'CIRCLE') {
+        if (i + 3 < src.length) {
+          const ccx = src[i + 1], ccy = src[i + 2], cr = Math.abs(src[i + 3]);
+          for (let k = 0; k < 24; k++) {
+            const ang = (Math.PI * 2 * k) / 24;
+            pts.push([(ccx + Math.cos(ang) * cr) * scale, (ccy + Math.sin(ang) * cr) * scale]);
+          }
+          i += 4;
+        } else {
+          i++;
+        }
+      } else if (typeof tok === 'number' && i + 1 < src.length && typeof src[i + 1] === 'number') {
+        cx = tok;
+        cy = src[i + 1];
+        pts.push([cx * scale, cy * scale]);
+        i += 2;
+      } else {
+        i++;
+      }
+    }
+    return pts;
+  }
+
+  function findDiffPairs(allNets) {
+    const upper = new Map();
+    for (const n of allNets) if (n) upper.set(n.toUpperCase(), n);
+    const seen = new Set();
+    const pairs = [];
+    const add = (proto, p, cands, extended) => {
+      for (const c of cands) {
+        const real = upper.get(c.toUpperCase());
+        if (real && real !== p) {
+          const key = [p, real].sort().join('\0');
+          if (!seen.has(key)) {
+            seen.add(key);
+            pairs.push({ protocol: proto, netP: p, netN: real, extended: !!extended });
+          }
+          return true;
+        }
+      }
+      return false;
+    };
+    const sorted = Array.from(allNets).sort();
+    for (const n of sorted) {
+      if (!n || RE_CAN_LOGIC.test(n) || isGndNet(n)) continue;
+      let m = n.match(/^(.*USB.*?)D([_-]?)P(\d*)$/i);
+      if (m) { add('USB', n, [m[1] + 'D' + m[2] + 'M' + m[3], m[1] + 'D' + m[2] + 'N' + m[3]], false); continue; }
+      m = n.match(/^(.*USB.*?)D\+(\d*)$/i);
+      if (m) { add('USB', n, [m[1] + 'D-' + m[2]], false); continue; }
+      m = n.match(/^(.*CAN\d*[_-]?)H(\d*)$/i);
+      if (m) { add('CAN', n, [m[1] + 'L' + m[2]], false); continue; }
+      m = n.match(/^(.*(?:RS)?485\d*[_-]?)A(\d*)$/i);
+      if (m) { add('RS485', n, [m[1] + 'B' + m[2]], false); continue; }
+    }
+    const extPatterns = [
+      ['PCIE', /^(.*?(?:PCIE|EXP_).*?)(?:_|\b)(DP|P)$/i, (m) => [m[1] + '_' + (m[2].toUpperCase() === 'DP' ? 'DN' : 'N')]],
+      ['VIDEO', /^(.*?(?:DDI|HDMI|DP\d|TMDS).*?)_(DP|P)$/i, (m) => [m[1] + '_' + (m[2].toUpperCase() === 'DP' ? 'DN' : 'N')]],
+      ['SATA', /^(.*?SATA.*?)_(DP|P)$/i, (m) => [m[1] + '_' + (m[2].toUpperCase() === 'DP' ? 'DN' : 'N')]],
+      ['LAN', /^(.*?(?:LAN|ETH|RGMII|SGMII).*?)(?:([_-])(DP|P)|\+)$/i, (m) => [m[3] ? (m[1] + m[2] + (m[3].toUpperCase() === 'DP' ? 'DN' : 'N')) : (m[1] + '-')]],
+      ['MIPI', /^(.*?(?:MIPI|CSI|DSI|LVDS).*?)(?:([_-])(DP|P)|\+)$/i, (m) => [m[3] ? (m[1] + m[2] + (m[3].toUpperCase() === 'DP' ? 'DN' : 'N')) : (m[1] + '-')]],
+      ['DDR', /^(.*?(?:DQS|DDR.*CK|CK).*?)(?:([_-])(P)|\+)$/i, (m) => [m[3] ? (m[1] + m[2] + 'N') : (m[1] + '-')]],
+    ];
+    for (const n of sorted) {
+      if (!n || isGndNet(n) || /^(\+V|-V|VCC|VDD)/i.test(n)) continue;
+      for (const [proto, pat, mk] of extPatterns) {
+        const m = n.match(pat);
+        if (m && add(proto, n, mk(m), true)) break;
+      }
+    }
+    return pairs;
+  }
+
+  function flattenArc(pid, net, layer, x1, y1, x2, y2, arcAngleDeg, widthMm) {
+    if (!arcAngleDeg || Math.abs(arcAngleDeg) < 1e-3) {
+      return [{ id: pid, net, layer, x1, y1, x2, y2, w: widthMm, isArc: true }];
+    }
+    const dx = x2 - x1, dy = y2 - y1;
+    const chord = Math.hypot(dx, dy);
+    if (chord < 1e-6) return [];
+    const angRad = (arcAngleDeg * Math.PI) / 180;
+    const half = Math.abs(angRad) / 2;
+    const sinH = Math.sin(half);
+    if (sinH < 1e-6) return [{ id: pid, net, layer, x1, y1, x2, y2, w: widthMm, isArc: true }];
+    const radius = chord / (2 * sinH);
+    const distMid = radius * Math.cos(half);
+    const sign = angRad > 0 ? 1 : -1;
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+    const nx = (-dy / chord) * sign, ny = (dx / chord) * sign;
+    const cx = mx + nx * distMid, cy = my + ny * distMid;
+    const startA = Math.atan2(y1 - cy, x1 - cx);
+    const steps = Math.max(4, Math.min(20, Math.ceil(Math.abs(arcAngleDeg) / 15)));
+    const out = [];
+    let px = x1, py = y1;
+    for (let k = 1; k <= steps; k++) {
+      const a = startA + (angRad * k) / steps;
+      const qx = cx + Math.cos(a) * radius;
+      const qy = cy + Math.sin(a) * radius;
+      out.push({ id: pid, net, layer, x1: px, y1: py, x2: qx, y2: qy, w: widthMm, isArc: true });
+      px = qx;
+      py = qy;
+    }
+    return out;
+  }
+
+  function buildAuditResult(board) {
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const comps = board.components || [];
+    const pads = board.pads || [];
+    const traces = board.traces || [];
+    const vias = board.vias || [];
+    const regions = board.copperRegions || [];
+    const keepouts = board.keepouts || [];
+    const outlineBbox = board.outlineBbox || null;
+    const stackupOrder = board.stackupOrder || [];
+    const drc = board.drc || { executed: false, count: null, violations: [] };
+
+    const compById = new Map();
+    const compByDes = new Map();
+    for (const c of comps) {
+      c.role = c.role || inferRole(c);
+      c.ohm = (c.ohm !== undefined) ? c.ohm : decodeCompOhm(c);
+      if (c.id) compById.set(c.id, c);
+      if (c.designator) compByDes.set(c.designator, c);
+    }
+
+    const allNets = new Set();
+    const compNets = new Map();
+    const padsByNet = new Map();
+    const padsByDes = new Map();
+    for (const p of pads) {
+      if (p.net) {
+        allNets.add(p.net);
+        if (!padsByNet.has(p.net)) padsByNet.set(p.net, []);
+        padsByNet.get(p.net).push(p);
+      }
+      if (p.designator) {
+        if (!padsByDes.has(p.designator)) padsByDes.set(p.designator, []);
+        padsByDes.get(p.designator).push(p);
+        if (p.net) {
+          if (!compNets.has(p.designator)) compNets.set(p.designator, new Set());
+          compNets.get(p.designator).add(p.net);
+        }
+      }
+    }
+
+    const tracesByNet = new Map();
+    const netLen = new Map();
+    for (const tr of traces) {
+      if (!tr.net) continue;
+      allNets.add(tr.net);
+      if (!tracesByNet.has(tr.net)) tracesByNet.set(tr.net, []);
+      tracesByNet.get(tr.net).push(tr);
+      netLen.set(tr.net, (netLen.get(tr.net) || 0) + dist(tr.x1, tr.y1, tr.x2, tr.y2));
+    }
+
+    const viasByNet = new Map();
+    const gndVias = [];
+    for (const v of vias) {
+      if (v.net) {
+        allNets.add(v.net);
+        if (!viasByNet.has(v.net)) viasByNet.set(v.net, []);
+        viasByNet.get(v.net).push(v);
+        if (isGndNet(v.net)) gndVias.push(v);
+      }
+    }
+
+    const powerNets = Array.from(allNets).filter(isPowerNet).sort();
+    const resistors = [];
+    const capacitors = [];
+    for (const c of comps) {
+      const ns = compNets.get(c.designator);
+      if (!ns) continue;
+      if (c.role === 'resistor') resistors.push({ comp: c, nets: ns });
+      if (c.role === 'capacitor') capacitors.push({ comp: c, nets: ns });
+    }
+
+    const findings = [];
+    const pushFinding = (f) => {
+      findings.push({
+        ruleId: f.ruleId,
+        severity: f.severity, // P0 | P1 | INFO
+        category: f.category, // interface | power | mcu | highspeed | dfm | dft
+        title: f.title,
+        target: f.target || '',
+        nets: (f.nets || []).filter(Boolean),
+        targetPids: Array.from(new Set((f.targetPids || []).filter(Boolean))).slice(0, 16),
+        impact: f.impact,
+        fix: f.fix,
+        locationMm: f.locationMm || null,
+        isHighSpeed: !!f.isHighSpeed,
+      });
+    };
+
+    const pidsForNets = (nets, maxN) => {
+      const out = [];
+      for (const n of nets) {
+        for (const p of (padsByNet.get(n) || []).slice(0, 6)) if (p.id) out.push(p.id);
+        for (const t of (tracesByNet.get(n) || []).slice(0, 6)) if (t.id) out.push(t.id);
+        if (out.length >= (maxN || 12)) break;
+      }
+      return out;
+    };
+
+    const pidsForDes = (desList) => {
+      const out = [];
+      for (const d of desList) {
+        const c = compByDes.get(d);
+        if (c && c.id) out.push(c.id);
+      }
+      return out;
+    };
+
+    const firstLocForNet = (net) => {
+      const ps = padsByNet.get(net);
+      if (ps && ps[0]) return [round2(ps[0].x), round2(ps[0].y)];
+      const ts = tracesByNet.get(net);
+      if (ts && ts[0]) return [round2(ts[0].x1), round2(ts[0].y1)];
+      return null;
+    };
+
+    // 1. IF-04: USB Type-C CC1/CC2 独立 5.1kΩ 下拉（P0 致命坑）
+    const ccNets = Array.from(allNets).filter((n) => RE_USB_CC.test(n)).sort();
+    const ccResMap = new Map();
+    for (const net of ccNets) {
+      const pds = resistors.filter((r) => r.nets.has(net) && Array.from(r.nets).some(isGndNet));
+      const pdIcs = comps.filter((c) => c.role === 'ic' && compNets.get(c.designator) && compNets.get(c.designator).has(net));
+      ccResMap.set(net, new Set(pds.map((r) => r.comp.designator)));
+      if (!pds.length && !pdIcs.length) {
+        pushFinding({
+          ruleId: 'IF-04',
+          severity: 'P0',
+          category: 'interface',
+          title: `Type-C ${net} 缺少独立 5.1 kΩ 下拉电阻`,
+          target: net,
+          nets: [net],
+          targetPids: pidsForNets([net], 8),
+          locationMm: firstLocForNet(net),
+          impact: '焊完插双头 C-to-C 线时充电头/电脑不会识别设备，VBUS 直接输出 0 V，板子完全不开机。',
+          fix: `在 ${net} 与 GND 之间补加一颗独立 5.1 kΩ 电阻（禁止与另一路 CC 共用）。`,
+        });
+      }
+      for (const r of pds) {
+        if (r.comp.ohm != null && (r.comp.ohm < 4500 || r.comp.ohm > 5600)) {
+          pushFinding({
+            ruleId: 'IF-04',
+            severity: 'P1',
+            category: 'interface',
+            title: `Type-C ${net} 下拉阻值偏离（${Math.round(r.comp.ohm)} Ω）`,
+            target: r.comp.designator,
+            nets: [net],
+            targetPids: pidsForDes([r.comp.designator]),
+            locationMm: [round2(r.comp.x), round2(r.comp.y)],
+            impact: '部分 C-to-C 快充线/主机可能无法识别或误判供电能力。',
+            fix: `将 ${r.comp.designator} 替换为标准 5.1 kΩ（1%）贴片电阻。`,
+          });
+        }
+      }
+    }
+    if (ccNets.length >= 2) {
+      const a = ccResMap.get(ccNets[0]) || new Set();
+      const b = ccResMap.get(ccNets[1]) || new Set();
+      const shared = Array.from(a).filter((d) => b.has(d));
+      if (shared.length) {
+        pushFinding({
+          ruleId: 'IF-04',
+          severity: 'P0',
+          category: 'interface',
+          title: `Type-C CC1/CC2 错误共用下拉电阻 ${shared.join(', ')}`,
+          target: shared.join(', '),
+          nets: [ccNets[0], ccNets[1]],
+          targetPids: pidsForDes(shared).concat(pidsForNets([ccNets[0], ccNets[1]], 6)),
+          locationMm: compByDes.get(shared[0]) ? [round2(compByDes.get(shared[0]).x), round2(compByDes.get(shared[0]).y)] : null,
+          impact: '插带 E-Marker 芯片的双头 C-to-C 线时协议识别失败，直接输出 0 V！这是 AI 与新手最常踩的打样翻车坑。',
+          fix: `拆掉共用电阻 ${shared.join(', ')}，改用两颗独立 5.1 kΩ 电阻分别将 ${ccNets[0]} 和 ${ccNets[1]} 拉到 GND。`,
+        });
+      }
+    }
+
+    // 2. PWR-01: 电源轨去耦电容缺失
+    const railsWithoutTp = [];
+    for (const pnet of powerNets) {
+      const icList = [];
+      const decCaps = [];
+      let hasTp = false;
+      for (const c of comps) {
+        const ns = compNets.get(c.designator);
+        if (!ns || !ns.has(pnet)) continue;
+        if (c.role === 'capacitor' && Array.from(ns).some(isGndNet)) decCaps.push(c);
+        else if (c.role === 'testpoint') hasTp = true;
+        else if (c.role === 'ic' || c.role === 'regulator') icList.push(c);
+      }
+      if (!hasTp) railsWithoutTp.push(pnet);
+      if (icList.length && !decCaps.length) {
+        pushFinding({
+          ruleId: 'PWR-01',
+          severity: 'P1',
+          category: 'power',
+          title: `电源轨 ${pnet} 未检测到对地去耦电容`,
+          target: icList.slice(0, 3).map((x) => x.designator).join(', '),
+          nets: [pnet],
+          targetPids: pidsForDes(icList.slice(0, 2).map((x) => x.designator)),
+          locationMm: firstLocForNet(pnet),
+          impact: '芯片瞬态抽流时电源电压跌落/纹波暴涨，轻则莫名复位、ADC 跳变，重则上电不稳定。',
+          fix: `在 ${icList[0].designator} 的 ${pnet} 引脚就近补加 100 nF 瓷片电容到 GND。`,
+        });
+      }
+    }
+
+    // 3. IF-01 & HS-01: 差分对等长与换层过孔对称
+    const diffPairs = findDiffPairs(allNets);
+    for (const pair of diffPairs) {
+      const lp = netLen.get(pair.netP) || 0;
+      const ln = netLen.get(pair.netN) || 0;
+      const vp = (viasByNet.get(pair.netP) || []).length;
+      const vn = (viasByNet.get(pair.netN) || []).length;
+      const skew = Math.abs(lp - ln);
+      const limit = pair.extended ? 1.5 : (pair.protocol === 'USB' ? 2.0 : 5.0);
+      if ((lp > 0 || ln > 0) && (skew > limit || vp !== vn)) {
+        const reasons = [];
+        if (skew > limit) reasons.push(`长度差 ${skew.toFixed(2)} mm > ${limit} mm`);
+        if (vp !== vn) reasons.push(`过孔数不对称（${vp} vs ${vn}）`);
+        pushFinding({
+          ruleId: pair.extended ? 'HS-01' : 'IF-01',
+          severity: 'P1',
+          category: pair.extended ? 'highspeed' : 'interface',
+          isHighSpeed: pair.extended,
+          title: `${pair.protocol} 差分对 ${pair.netP}/${pair.netN} 不匹配`,
+          target: `${pair.netP} / ${pair.netN}`,
+          nets: [pair.netP, pair.netN],
+          targetPids: pidsForNets([pair.netP, pair.netN], 10),
+          locationMm: firstLocForNet(pair.netP),
+          impact: '共模噪声抑制变差、时序偏移增大，高速通信容易误码、丢包甚至枚举/建链失败。',
+          fix: `${reasons.join('；')}。补齐蛇形等长并让 P/N 同层换孔数量一致。`,
+        });
+      }
+    }
+
+    // 4. IF-02: I2C 上拉核验
+    const i2cNets = Array.from(allNets).filter((n) => RE_I2C.test(n)).sort();
+    for (const net of i2cNets) {
+      const pups = resistors.filter((r) => r.nets.has(net) && Array.from(r.nets).some((x) => x !== net && isPowerNet(x)));
+      if (!pups.length) {
+        pushFinding({
+          ruleId: 'IF-02',
+          severity: 'P1',
+          category: 'interface',
+          title: `I2C 网络 ${net} 缺少板载上拉电阻`,
+          target: net,
+          nets: [net],
+          targetPids: pidsForNets([net], 8),
+          locationMm: firstLocForNet(net),
+          impact: 'I2C 是开漏总线，没上拉时高电平拉不上去，焊完屏幕/传感器永远读不到 ACK 或直接卡死。',
+          fix: `在 ${net} 与 VCC/3V3 之间补加 4.7 kΩ 上拉电阻（确认外接模块未自带时必加）。`,
+        });
+      } else {
+        for (const r of pups) {
+          if (r.comp.ohm != null && (r.comp.ohm < 500 || r.comp.ohm > 50000)) {
+            pushFinding({
+              ruleId: 'IF-02',
+              severity: 'P1',
+              category: 'interface',
+              title: `I2C 上拉 ${r.comp.designator} 阻值异常（${Math.round(r.comp.ohm)} Ω）`,
+              target: r.comp.designator,
+              nets: [net],
+              targetPids: pidsForDes([r.comp.designator]),
+              locationMm: [round2(r.comp.x), round2(r.comp.y)],
+              impact: '阻值过大导致波形上升沿太慢通信超时，过小则拉低电流过大。',
+              fix: `将 ${r.comp.designator} 改为常规 2.2 kΩ ~ 10 kΩ（常用 4.7 kΩ）。`,
+            });
+          }
+        }
+      }
+    }
+
+    // 5. IF-03: CAN / RS485 120Ω 终端电阻
+    for (const pair of diffPairs) {
+      if (pair.protocol !== 'CAN' && pair.protocol !== 'RS485') continue;
+      const direct = resistors.filter((r) => r.nets.has(pair.netP) && r.nets.has(pair.netN));
+      const pMids = new Set();
+      const nMids = new Set();
+      for (const r of resistors) {
+        if (r.nets.has(pair.netP)) for (const x of r.nets) if (x !== pair.netP && !isGndNet(x) && !isPowerNet(x)) pMids.add(x);
+        if (r.nets.has(pair.netN)) for (const x of r.nets) if (x !== pair.netN && !isGndNet(x) && !isPowerNet(x)) nMids.add(x);
+      }
+      const hasSplit = Array.from(pMids).some((m) => nMids.has(m) && capacitors.some((c) => c.nets.has(m) && Array.from(c.nets).some(isGndNet)));
+      if (!direct.length && !hasSplit) {
+        pushFinding({
+          ruleId: 'IF-03',
+          severity: 'P1',
+          category: 'interface',
+          title: `${pair.protocol} 总线缺少 120 Ω 终端电阻`,
+          target: `${pair.netP} / ${pair.netN}`,
+          nets: [pair.netP, pair.netN],
+          targetPids: pidsForNets([pair.netP, pair.netN], 8),
+          locationMm: firstLocForNet(pair.netP),
+          impact: '作为总线末端节点时会产生严重信号反射，长线或高速波特率下丢帧、误码频繁。',
+          fix: `在 ${pair.netP} 与 ${pair.netN} 间预留 120 Ω 端接焊盘（可选拨码/跳帽切换）。`,
+        });
+      }
+    }
+
+    // 6. MCU-01: BOOT0 / Strapping 引脚防悬空
+    for (const net of Array.from(allNets).sort()) {
+      if (!RE_BOOT.test(net)) continue;
+      const hasBias = resistors.some((r) => r.nets.has(net));
+      if (!hasBias) {
+        pushFinding({
+          ruleId: 'MCU-01',
+          severity: 'P1',
+          category: 'mcu',
+          title: `MCU 启动脚 ${net} 悬空无偏置电阻`,
+          target: net,
+          nets: [net],
+          targetPids: pidsForNets([net], 6),
+          locationMm: firstLocForNet(net),
+          impact: '悬空引脚受静电或干扰电平乱跳，板子上电后可能偶尔进不了主程序（手摸一下才正常）。',
+          fix: `按芯片手册为 ${net} 增加 10 kΩ 上拉或下拉偏置电阻。`,
+        });
+      }
+    }
+
+    // 7. HS-02: 高速/时钟/差分换层缺回流地孔 (>2.5 mm)
+    const diffNetSet = new Set();
+    for (const dp of diffPairs) { diffNetSet.add(dp.netP); diffNetSet.add(dp.netN); }
+    const hsNetSet = new Set();
+    for (const n of allNets) {
+      if (diffNetSet.has(n) || RE_CLK.test(n) || RE_HS_HINT.test(n)) hsNetSet.add(n);
+    }
+    const hsViaSeen = new Set();
+    for (const v of vias) {
+      if (!hsNetSet.has(v.net)) continue;
+      const key = `${v.net}`;
+      if (hsViaSeen.has(key)) continue;
+      let best = Infinity;
+      for (const gv of gndVias) {
+        const d = dist(v.x, v.y, gv.x, gv.y);
+        if (d < best) best = d;
+      }
+      if (!gndVias.length || best > 2.5) {
+        hsViaSeen.add(key);
+        const msg = gndVias.length ? `最近回流地孔距离 ${best.toFixed(2)} mm > 2.5 mm` : '全板未检测到 GND 缝合过孔';
+        pushFinding({
+          ruleId: 'HS-02',
+          severity: 'P1',
+          category: 'highspeed',
+          isHighSpeed: true,
+          title: `高速网络 ${v.net} 换层过孔缺近邻回流地孔`,
+          target: `${v.net} 过孔`,
+          nets: [v.net],
+          targetPids: [v.id],
+          locationMm: [round2(v.x), round2(v.y)],
+          impact: `${msg}，高频返回电流被迫绕远路，EMI 辐射飙升且信号过冲/振铃严重。`,
+          fix: `在 ${v.net} 换层过孔 1.0~1.5 mm 旁补打至少 1 颗 GND 回流地孔。`,
+        });
+      }
+    }
+
+    // 8. HS-03: 去耦电容到 IC 电源引脚物理距离 (>10.0 mm)
+    const capHit = new Set();
+    for (const c of comps) {
+      if (c.role !== 'ic' && c.role !== 'regulator') continue;
+      const icPads = (padsByDes.get(c.designator) || []).filter((p) => isPowerNet(p.net));
+      for (const ip of icPads) {
+        const matchingCaps = capacitors.filter((rc) => rc.nets.has(ip.net) && Array.from(rc.nets).some(isGndNet));
+        if (!matchingCaps.length) continue;
+        let minD = Infinity;
+        let bestCap = null;
+        for (const rc of matchingCaps) {
+          const d = dist(ip.x, ip.y, rc.comp.x, rc.comp.y);
+          if (d < minD) { minD = d; bestCap = rc.comp; }
+        }
+        if (bestCap && minD > 10.0 && !capHit.has(c.designator + ':' + ip.net)) {
+          capHit.add(c.designator + ':' + ip.net);
+          pushFinding({
+            ruleId: 'HS-03',
+            severity: 'P1',
+            category: 'highspeed',
+            isHighSpeed: true,
+            title: `去耦电容 ${bestCap.designator} 离 ${c.designator}.${ip.padNum} 过远（${minD.toFixed(1)} mm）`,
+            target: `${c.designator}.${ip.padNum} ↔ ${bestCap.designator}`,
+            nets: [ip.net],
+            targetPids: [ip.id, c.id, bestCap.id],
+            locationMm: [round2(bestCap.x), round2(bestCap.y)],
+            impact: 'AI 自动布局常把去耦电容甩在板边——网表连着、DRC 过了，但寄生电感巨大，几乎失去滤波作用！',
+            fix: `把 ${bestCap.designator} 拖近到 ${c.designator}.${ip.padNum} 电源脚 3 mm 以内并直接短线打地孔。`,
+          });
+        }
+      }
+    }
+
+    // 9. HS-04: 高速并行 3W 串扰风险（简明同层平行扫描）
+    const hsTraces = traces.filter((t) => hsNetSet.has(t.net) && dist(t.x1, t.y1, t.x2, t.y2) >= 0.4);
+    const xtSeen = new Set();
+    let xtCount = 0;
+    const capCheck = Math.min(hsTraces.length, 600);
+    for (let i = 0; i < capCheck && xtCount < 25; i++) {
+      const a = hsTraces[i];
+      const alen = dist(a.x1, a.y1, a.x2, a.y2);
+      const ux = (a.x2 - a.x1) / alen, uy = (a.y2 - a.y1) / alen;
+      const nx = -uy, ny = ux;
+      for (let j = i + 1; j < capCheck; j++) {
+        const b = hsTraces[j];
+        if (b.layer !== a.layer || b.net === a.net) continue;
+        // Skip intended diff pair partners
+        let isPartner = false;
+        for (const dp of diffPairs) {
+          if ((dp.netP === a.net && dp.netN === b.net) || (dp.netP === b.net && dp.netN === a.net)) { isPartner = true; break; }
+        }
+        if (isPartner) continue;
+        const pkey = [a.net, b.net].sort().join('\0');
+        if (xtSeen.has(pkey)) continue;
+        const blen = dist(b.x1, b.y1, b.x2, b.y2);
+        const dot = Math.abs(((b.x2 - b.x1) * ux + (b.y2 - b.y1) * uy) / blen);
+        if (dot < 0.90) continue;
+        const t0 = (b.x1 - a.x1) * ux + (b.y1 - a.y1) * uy;
+        const t1 = (b.x2 - a.x1) * ux + (b.y2 - a.y1) * uy;
+        const overlap = Math.min(alen, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1));
+        if (overlap < 3.0) continue;
+        const d0 = Math.abs((b.x1 - a.x1) * nx + (b.y1 - a.y1) * ny);
+        const d1 = Math.abs((b.x2 - a.x1) * nx + (b.y2 - a.y1) * ny);
+        const gap = (d0 + d1) / 2;
+        const req3w = 3.0 * Math.max(a.w, b.w, 0.12);
+        if (gap < req3w && gap > 0.05) {
+          xtSeen.add(pkey);
+          xtCount++;
+          pushFinding({
+            ruleId: 'HS-04',
+            severity: 'P1',
+            category: 'highspeed',
+            isHighSpeed: true,
+            title: `高速线 ${a.net} ↔ ${b.net} 并行间距不足 3W`,
+            target: `${a.net} / ${b.net}`,
+            nets: [a.net, b.net],
+            targetPids: [a.id, b.id],
+            locationMm: [round2((a.x1 + a.x2) / 2), round2((a.y1 + a.y2) / 2)],
+            impact: `同层并行 ${overlap.toFixed(1)} mm、中心距 ${gap.toFixed(2)} mm < ${req3w.toFixed(2)} mm（3W），易发生邻道串扰误触发。`,
+            fix: `拉开 ${a.net} 与 ${b.net} 间距至 ≥ ${req3w.toFixed(2)} mm，或缩短并行耦合段 / 中间包地。`,
+          });
+        }
+      }
+    }
+
+    // 10. HS-05: 锐角/90° 直角拐角与线宽突变
+    const bendSeen = new Set();
+    const byNetLayer = new Map();
+    for (const tr of hsTraces) {
+      if (tr.isArc) continue;
+      const k = tr.net + '\0' + tr.layer;
+      if (!byNetLayer.has(k)) byNetLayer.set(k, []);
+      byNetLayer.get(k).push(tr);
+    }
+    const vkey = (x, y) => `${Math.round(x * 100)},${Math.round(y * 100)}`;
+    for (const [k, segs] of byNetLayer.entries()) {
+      const adj = new Map();
+      for (const s of segs) {
+        const k1 = vkey(s.x1, s.y1), k2 = vkey(s.x2, s.y2);
+        if (!adj.has(k1)) adj.set(k1, []);
+        if (!adj.has(k2)) adj.set(k2, []);
+        adj.get(k1).push([s, s.x2, s.y2, s.x1, s.y1]);
+        adj.get(k2).push([s, s.x1, s.y1, s.x2, s.y2]);
+      }
+      for (const [, list] of adj.entries()) {
+        if (list.length !== 2) continue;
+        const [s1, ex1, ey1, px, py] = list[0];
+        const [s2, ex2, ey2] = list[1];
+        if (bendSeen.has(s1.net)) continue;
+        const v1x = ex1 - px, v1y = ey1 - py;
+        const v2x = ex2 - px, v2y = ey2 - py;
+        const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+        if (l1 < 0.2 || l2 < 0.2) continue;
+        const cosA = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+        const deg = (Math.acos(cosA) * 180) / Math.PI;
+        if (deg <= 95) {
+          bendSeen.add(s1.net);
+          pushFinding({
+            ruleId: 'HS-05',
+            severity: 'P1',
+            category: 'highspeed',
+            isHighSpeed: true,
+            title: `高速线 ${s1.net} 存在 ${deg.toFixed(0)}° 直角/锐角拐弯`,
+            target: `${s1.net} 拐角`,
+            nets: [s1.net],
+            targetPids: [s1.id, s2.id],
+            locationMm: [round2(px), round2(py)],
+            impact: '直角/锐角拐角造成局部线宽突增与电容突变，高速信号易产生反射与酸蚀残留风险。',
+            fix: `将 ${s1.net} 拐角改为 45° 倒角或圆弧走线。`,
+          });
+        } else if (Math.min(s1.w, s2.w) > 0 && Math.max(s1.w, s2.w) / Math.min(s1.w, s2.w) >= 1.6) {
+          bendSeen.add(s1.net);
+          pushFinding({
+            ruleId: 'HS-05',
+            severity: 'P1',
+            category: 'highspeed',
+            isHighSpeed: true,
+            title: `高速线 ${s1.net} 途中线宽突变（${s1.w.toFixed(2)} ↔ ${s2.w.toFixed(2)} mm）`,
+            target: `${s1.net} 线宽`,
+            nets: [s1.net],
+            targetPids: [s1.id, s2.id],
+            locationMm: [round2(px), round2(py)],
+            impact: '非焊盘区域线宽骤变会导致特征阻抗不连续、信号振铃。',
+            fix: `统一 ${s1.net} 干路线宽或做渐变过渡。`,
+          });
+        }
+      }
+      // 11. HS-06: Dangling stub
+      for (const [vk, list] of adj.entries()) {
+        if (list.length !== 1) continue;
+        const [s, , , ex, ey] = list[0];
+        if (bendSeen.has('STUB:' + s.net)) continue;
+        const len = dist(s.x1, s.y1, s.x2, s.y2);
+        if (len < 0.8) continue;
+        let touchedPadOrVia = false;
+        for (const p of (padsByNet.get(s.net) || [])) {
+          if (dist(ex, ey, p.x, p.y) <= Math.max(p.w || 0.4, p.h || 0.4, 0.45)) { touchedPadOrVia = true; break; }
+        }
+        if (!touchedPadOrVia) {
+          for (const v of (viasByNet.get(s.net) || [])) {
+            if (dist(ex, ey, v.x, v.y) <= Math.max(v.d || 0.6, 0.5)) { touchedPadOrVia = true; break; }
+          }
+        }
+        if (!touchedPadOrVia) {
+          bendSeen.add('STUB:' + s.net);
+          pushFinding({
+            ruleId: 'HS-06',
+            severity: 'P1',
+            category: 'highspeed',
+            isHighSpeed: true,
+            title: `高速线 ${s.net} 疑似悬挂残桩 Stub（${len.toFixed(2)} mm）`,
+            target: `${s.net} 悬空端`,
+            nets: [s.net],
+            targetPids: [s.id],
+            locationMm: [round2(ex), round2(ey)],
+            impact: '未接焊盘/过孔的残桩相当于天线，会在特定频点引起反射谐振与 EMI 辐射。',
+            fix: `删掉 ${s.net} 在 (${ex.toFixed(1)}, ${ey.toFixed(1)}) mm 处的多余残桩。`,
+          });
+        }
+      }
+    }
+
+    // 12. HS-07: 参考地平面跨分割 / 禁布挖空
+    const gndByLayer = new Map();
+    for (const reg of regions) {
+      if (!isGndNet(reg.net)) continue;
+      if (!gndByLayer.has(reg.layer)) gndByLayer.set(reg.layer, []);
+      gndByLayer.get(reg.layer).push(reg);
+    }
+    const splitSeen = new Set();
+    let planeCheckActive = false;
+    if (gndByLayer.size > 0) {
+      planeCheckActive = true;
+      for (const s of hsTraces) {
+        if (splitSeen.has(s.net)) continue;
+        // Find adjacent GND reference layer
+        let refLayer = null;
+        if (stackupOrder.length && stackupOrder.includes(s.layer)) {
+          const idx = stackupOrder.indexOf(s.layer);
+          if (idx > 0 && gndByLayer.has(stackupOrder[idx - 1])) refLayer = stackupOrder[idx - 1];
+          else if (idx + 1 < stackupOrder.length && gndByLayer.has(stackupOrder[idx + 1])) refLayer = stackupOrder[idx + 1];
+        } else {
+          if (s.layer === 1 && gndByLayer.has(2)) refLayer = 2;
+          else if (s.layer === 2 && gndByLayer.has(1)) refLayer = 1;
+        }
+        if (refLayer == null) continue;
+        const gRegs = gndByLayer.get(refLayer) || [];
+        const samples = [0.15, 0.35, 0.5, 0.65, 0.85];
+        let covered = 0, uncovered = 0;
+        let missPt = null;
+        for (const t of samples) {
+          const qx = s.x1 + (s.x2 - s.x1) * t;
+          const qy = s.y1 + (s.y2 - s.y1) * t;
+          let inKeepout = false;
+          for (const ko of keepouts) {
+            if ((ko.layer === refLayer || ko.layer === 12) && pointInRegion(qx, qy, ko)) { inKeepout = true; break; }
+          }
+          const ok = !inKeepout && gRegs.some((r) => pointInRegion(qx, qy, r));
+          if (ok) covered++;
+          else { uncovered++; if (!missPt) missPt = [round2(qx), round2(qy)]; }
+        }
+        if (covered >= 1 && uncovered >= 1) {
+          splitSeen.add(s.net);
+          pushFinding({
+            ruleId: 'HS-07',
+            severity: 'P1',
+            category: 'highspeed',
+            isHighSpeed: true,
+            title: `高速线 ${s.net} 跨越参考地平面分割缝`,
+            target: `${s.net} (参考层 L${refLayer})`,
+            nets: [s.net],
+            targetPids: [s.id],
+            locationMm: missPt,
+            impact: '信号底下没有连续地铜皮，回流被迫绕过开槽形成大环路，极其容易 EMC 辐射超标或误码！',
+            fix: `调整 ${s.net} 绕开地平面开槽/禁布区，或缝合连续参考地平面。`,
+          });
+        }
+      }
+    }
+
+    // 13. HS-08: 板边安全边距 (<0.30 mm) & 主电源干路过细 (<0.25 mm)
+    if (outlineBbox) {
+      const [bx0, by0, bx1, by1] = outlineBbox;
+      const edgeSeen = new Set();
+      for (const s of traces) {
+        if (edgeSeen.has(s.net)) continue;
+        const hw = (s.w || 0) / 2;
+        const margin = Math.min(
+          Math.min(s.x1, s.x2) - bx0,
+          bx1 - Math.max(s.x1, s.x2),
+          Math.min(s.y1, s.y2) - by0,
+          by1 - Math.max(s.y1, s.y2)
+        ) - hw;
+        if (margin < 0.30 && margin > -1.0) {
+          edgeSeen.add(s.net);
+          pushFinding({
+            ruleId: 'HS-08',
+            severity: 'P1',
+            category: 'dfm',
+            isHighSpeed: true,
+            title: `走线 ${s.net} 距板边仅 ${Math.max(0, margin).toFixed(2)} mm`,
+            target: `${s.net} 近板边`,
+            nets: [s.net],
+            targetPids: [s.id],
+            locationMm: [round2((s.x1 + s.x2) / 2), round2((s.y1 + s.y2) / 2)],
+            impact: '板厂 V-Cut/锣边加工时可能伤到铜皮，导致断线或露铜氧化短路。',
+            fix: `将 ${s.net} 内缩至距板边 ≥ 0.30 mm（建议 ≥ 0.5 mm）。`,
+          });
+        }
+      }
+    }
+    const pwrThinSeen = new Set();
+    for (const s of traces) {
+      if (!RE_MAIN_PWR.test(s.net) || pwrThinSeen.has(s.net)) continue;
+      if (s.w > 0 && s.w < 0.25 && dist(s.x1, s.y1, s.x2, s.y2) >= 2.0) {
+        pwrThinSeen.add(s.net);
+        pushFinding({
+          ruleId: 'HS-08',
+          severity: 'P1',
+          category: 'power',
+          isHighSpeed: true,
+          title: `主电源干路 ${s.net} 线宽过细（${s.w.toFixed(2)} mm）`,
+          target: `${s.net} 干路`,
+          nets: [s.net],
+          targetPids: [s.id],
+          locationMm: [round2((s.x1 + s.x2) / 2), round2((s.y1 + s.y2) / 2)],
+          impact: '大电流下压降明显、走线发热，带 Wi-Fi/电机/USB 负载时芯片易欠压反复重启。',
+          fix: `将 ${s.net} 主干走线加粗到 ≥ 0.5 mm（1 A 建议 ≥ 0.7~1.0 mm）或铺铜。`,
+        });
+      }
+    }
+
+    // 14. DFT-01: 电源轨缺少专用测试点（Info 提示）
+    if (railsWithoutTp.length) {
+      pushFinding({
+        ruleId: 'DFT-01',
+        severity: 'INFO',
+        category: 'dft',
+        title: `${railsWithoutTp.length} 条电源轨未预留专用测试点`,
+        target: railsWithoutTp.slice(0, 6).join(', '),
+        nets: railsWithoutTp.slice(0, 4),
+        targetPids: [],
+        locationMm: null,
+        impact: '不影响上电功能，但焊完测电压时得直接怼细脚芯片，容易手滑表笔短路。',
+        fix: `建议为 ${railsWithoutTp.slice(0, 3).join('、')} 预留 1.0~1.5 mm 测试焊盘。`,
+      });
+    }
+
+    // Score calculation (honest, clear, non-collapsed)
+    const p0Count = findings.filter((f) => f.severity === 'P0').length;
+    const p1List = findings.filter((f) => f.severity === 'P1');
+    const infoCount = findings.filter((f) => f.severity === 'INFO').length;
+    const hsCount = findings.filter((f) => f.isHighSpeed).length;
+
+    let penalty = p0Count * 24;
+    const catCount = new Map();
+    for (const f of p1List) {
+      const c = (catCount.get(f.category) || 0) + 1;
+      catCount.set(f.category, c);
+      if (c <= 4) penalty += 6;
+      else if (c <= 8) penalty += 2;
+    }
+    const score = Math.max(0, Math.min(100, 100 - penalty));
+
+    let verdict = 'pass';
+    let verdictText = '绿灯 · 可放心打样';
+    let verdictColor = '#059669';
+    if (p0Count > 0) {
+      verdict = 'block';
+      verdictText = '红灯 · 强烈不建议打样';
+      verdictColor = '#DC2626';
+    } else if (score < 80 || p1List.length >= 3) {
+      verdict = 'warn';
+      verdictText = '黄灯 · 建议复核后再投板';
+      verdictColor = '#D97706';
+    }
+
+    // Sort P0 -> P1 -> INFO
+    const rank = { P0: 0, P1: 1, INFO: 2 };
+    findings.sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9));
+
+    const elapsedMs = Math.round((((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0) * 10) / 10;
+
+    return {
+      version: VERSION,
+      boardName: board.name || '未命名 PCB',
+      elapsedMs,
+      stats: {
+        components: comps.length,
+        pads: pads.length,
+        traces: traces.length,
+        vias: vias.length,
+        nets: allNets.size,
+        copperRegions: regions.length,
+        planeCheckActive,
+        diffPairs: diffPairs.length,
+        powerRails: powerNets.length,
+      },
+      drc: {
+        executed: !!drc.executed,
+        count: drc.count,
+        error: drc.error || null,
+      },
+      score,
+      verdict,
+      verdictText,
+      verdictColor,
+      counts: {
+        total: findings.length,
+        p0: p0Count,
+        p1: p1List.length,
+        info: infoCount,
+        hs: hsCount,
+      },
+      findings,
+    };
+  }
+
+  function round2(n) {
+    return Math.round((Number(n) || 0) * 100) / 100;
+  }
+
+  function parseCopperPolyList(rawPoly, scaleToMm) {
+    const regs = [];
+    if (!rawPoly) return regs;
+    const src = (typeof rawPoly.getSource === 'function') ? rawPoly.getSource() : rawPoly;
+    if (!Array.isArray(src)) return regs;
+    // Detect array-of-rings vs single ring
+    if (src.length && Array.isArray(src[0])) {
+      const rings = src.map((r) => parsePolygonToRing(r, scaleToMm)).filter((r) => r.length >= 3);
+      if (rings.length) regs.push({ rings, bbox: ringBbox(rings[0]) });
+    } else {
+      const ring = parsePolygonToRing(src, scaleToMm);
+      if (ring.length >= 3) regs.push({ rings: [ring], bbox: ringBbox(ring) });
+    }
+    return regs;
+  }
+
+  async function extractBoardFromEda(edaRef, runDrc) {
+    const api = edaRef || (typeof globalThis !== 'undefined' ? globalThis.eda : null);
+    if (!api) throw new Error('未检测到 eda 运行环境（请在嘉立创 EDA 专业版扩展内打开）');
+
+    const safe = async (fn, fallback) => {
+      try {
+        const res = await fn();
+        return (res == null) ? fallback : res;
+      } catch (_) {
+        return fallback;
+      }
+    };
+
+    const pcbInfo = await safe(() => api.dmt_Pcb.getCurrentPcbInfo(), null);
+    const boardName = (pcbInfo && pcbInfo.name) || '当前 PCB';
+
+    const rawComps = await safe(() => api.pcb_PrimitiveComponent.getAll(), []);
+    const components = [];
+    const pads = [];
+    const seenPadIds = new Set();
+
+    for (const c of rawComps) {
+      const cid = safeGet(c, 'getState_PrimitiveId', 'primitiveId');
+      const des = String(safeGet(c, 'getState_Designator', 'designator') || '').trim();
+      const name = String(safeGet(c, 'getState_Name', 'name') || '');
+      const mpn = String(safeGet(c, 'getState_ManufacturerId', 'manufacturerId') || '');
+      const fpObj = safeGet(c, 'getState_Footprint', 'footprint');
+      const fpName = (fpObj && typeof fpObj === 'object') ? (fpObj.name || '') : String(fpObj || '');
+      const other = safeGet(c, 'getState_OtherProperty', 'otherProperty') || {};
+      const val = String(other.Value || other.value || '');
+      const tags = String(other['Device Tag'] || other.Tags || other.Category || '');
+      const x = (Number(safeGet(c, 'getState_X', 'x')) || 0) * MIL_TO_MM;
+      const y = (Number(safeGet(c, 'getState_Y', 'y')) || 0) * MIL_TO_MM;
+      const layer = Number(safeGet(c, 'getState_Layer', 'layer')) || 1;
+      const compObj = { id: cid, designator: des, name, mpn, footprint: fpName, value: val, tags, x, y, layer };
+      components.push(compObj);
+
+      if (typeof c.getAllPins === 'function') {
+        const pins = await safe(() => c.getAllPins(), []);
+        for (const p of pins) {
+          const pid = safeGet(p, 'getState_PrimitiveId', 'primitiveId');
+          if (pid && seenPadIds.has(pid)) continue;
+          if (pid) seenPadIds.add(pid);
+          const padShape = safeGet(p, 'getState_Pad', 'pad');
+          const pw = (Array.isArray(padShape) && typeof padShape[1] === 'number') ? padShape[1] * MIL_TO_MM : 0.6;
+          const ph = (Array.isArray(padShape) && typeof padShape[2] === 'number') ? padShape[2] * MIL_TO_MM : pw;
+          pads.push({
+            id: pid,
+            designator: des,
+            padNum: String(safeGet(p, 'getState_PadNumber', 'padNumber') || ''),
+            net: String(safeGet(p, 'getState_Net', 'net') || '').trim(),
+            x: (Number(safeGet(p, 'getState_X', 'x')) || 0) * MIL_TO_MM,
+            y: (Number(safeGet(p, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
+            layer: Number(safeGet(p, 'getState_Layer', 'layer')) || layer,
+            w: pw,
+            h: ph,
+          });
+        }
+      }
+    }
+
+    // Standalone pads
+    const rawPads = await safe(() => api.pcb_PrimitivePad.getAll(), []);
+    for (const p of rawPads) {
+      const pid = safeGet(p, 'getState_PrimitiveId', 'primitiveId');
+      if (pid && seenPadIds.has(pid)) continue;
+      if (pid) seenPadIds.add(pid);
+      pads.push({
+        id: pid,
+        designator: 'BOARD',
+        padNum: String(safeGet(p, 'getState_PadNumber', 'padNumber') || ''),
+        net: String(safeGet(p, 'getState_Net', 'net') || '').trim(),
+        x: (Number(safeGet(p, 'getState_X', 'x')) || 0) * MIL_TO_MM,
+        y: (Number(safeGet(p, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
+        layer: Number(safeGet(p, 'getState_Layer', 'layer')) || 12,
+        w: 0.6,
+        h: 0.6,
+      });
+    }
+
+    const traces = [];
+    const rawLines = await safe(() => api.pcb_PrimitiveLine.getAll(), []);
+    for (const l of rawLines) {
+      traces.push({
+        id: safeGet(l, 'getState_PrimitiveId', 'primitiveId'),
+        net: String(safeGet(l, 'getState_Net', 'net') || '').trim(),
+        layer: Number(safeGet(l, 'getState_Layer', 'layer')) || 1,
+        x1: (Number(safeGet(l, 'getState_StartX', 'startX')) || 0) * MIL_TO_MM,
+        y1: (Number(safeGet(l, 'getState_StartY', 'startY')) || 0) * MIL_TO_MM,
+        x2: (Number(safeGet(l, 'getState_EndX', 'endX')) || 0) * MIL_TO_MM,
+        y2: (Number(safeGet(l, 'getState_EndY', 'endY')) || 0) * MIL_TO_MM,
+        w: (Number(safeGet(l, 'getState_LineWidth', 'lineWidth')) || 0) * MIL_TO_MM,
+        isArc: false,
+      });
+    }
+    const rawArcs = await safe(() => api.pcb_PrimitiveArc.getAll(), []);
+    for (const a of rawArcs) {
+      const segs = flattenArc(
+        safeGet(a, 'getState_PrimitiveId', 'primitiveId'),
+        String(safeGet(a, 'getState_Net', 'net') || '').trim(),
+        Number(safeGet(a, 'getState_Layer', 'layer')) || 1,
+        (Number(safeGet(a, 'getState_StartX', 'startX')) || 0) * MIL_TO_MM,
+        (Number(safeGet(a, 'getState_StartY', 'startY')) || 0) * MIL_TO_MM,
+        (Number(safeGet(a, 'getState_EndX', 'endX')) || 0) * MIL_TO_MM,
+        (Number(safeGet(a, 'getState_EndY', 'endY')) || 0) * MIL_TO_MM,
+        Number(safeGet(a, 'getState_ArcAngle', 'arcAngle')) || 0,
+        (Number(safeGet(a, 'getState_LineWidth', 'lineWidth')) || 0) * MIL_TO_MM
+      );
+      for (const s of segs) traces.push(s);
+    }
+
+    const vias = [];
+    const rawVias = await safe(() => api.pcb_PrimitiveVia.getAll(), []);
+    for (const v of rawVias) {
+      vias.push({
+        id: safeGet(v, 'getState_PrimitiveId', 'primitiveId'),
+        net: String(safeGet(v, 'getState_Net', 'net') || '').trim(),
+        x: (Number(safeGet(v, 'getState_X', 'x')) || 0) * MIL_TO_MM,
+        y: (Number(safeGet(v, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
+        d: (Number(safeGet(v, 'getState_Diameter', 'diameter')) || 0) * MIL_TO_MM,
+        hd: (Number(safeGet(v, 'getState_HoleDiameter', 'holeDiameter')) || 0) * MIL_TO_MM,
+      });
+    }
+
+    // Copper regions from POUR, POURED, FILL, and keepouts from REGION
+    const copperRegions = [];
+    const keepouts = [];
+    const rawPours = await safe(() => api.pcb_PrimitivePour.getAll(), []);
+    const pourNetMap = new Map();
+    for (const pr of rawPours) {
+      const id = safeGet(pr, 'getState_PrimitiveId', 'primitiveId');
+      const net = String(safeGet(pr, 'getState_Net', 'net') || '').trim();
+      const layer = Number(safeGet(pr, 'getState_Layer', 'layer')) || 1;
+      if (id) pourNetMap.set(id, net);
+      const poly = safeGet(pr, 'getState_ComplexPolygon', 'complexPolygon');
+      for (const r of parseCopperPolyList(poly, MIL_TO_MM)) copperRegions.push({ net, layer, rings: r.rings, bbox: r.bbox });
+    }
+    const rawPoured = await safe(() => api.pcb_PrimitivePoured.getAll(), []);
+    for (const pd of rawPoured) {
+      const pid = safeGet(pd, 'getState_PourPrimitiveId', 'pourPrimitiveId');
+      const net = pourNetMap.get(pid) || '';
+      const layer = Number(safeGet(pd, 'getState_Layer', 'layer')) || 1;
+      const fills = safeGet(pd, 'getState_PourFills', 'pourFills') || [];
+      for (const f of fills) {
+        const path = (f && f.path) ? f.path : f;
+        for (const r of parseCopperPolyList(path, MIL_TO_MM)) copperRegions.push({ net, layer, rings: r.rings, bbox: r.bbox });
+      }
+    }
+    if (api.pcb_PrimitiveFill && api.pcb_PrimitiveFill.getAll) {
+      const rawFills = await safe(() => api.pcb_PrimitiveFill.getAll(), []);
+      for (const fl of rawFills) {
+        const net = String(safeGet(fl, 'getState_Net', 'net') || '').trim();
+        const layer = Number(safeGet(fl, 'getState_Layer', 'layer')) || 1;
+        const poly = safeGet(fl, 'getState_ComplexPolygon', 'complexPolygon') || safeGet(fl, 'getState_Polygon', 'polygon');
+        for (const r of parseCopperPolyList(poly, MIL_TO_MM)) copperRegions.push({ net, layer, rings: r.rings, bbox: r.bbox });
+      }
+    }
+    if (api.pcb_PrimitiveRegion && api.pcb_PrimitiveRegion.getAll) {
+      const rawRegs = await safe(() => api.pcb_PrimitiveRegion.getAll(), []);
+      for (const rg of rawRegs) {
+        const layer = Number(safeGet(rg, 'getState_Layer', 'layer')) || 12;
+        const poly = safeGet(rg, 'getState_ComplexPolygon', 'complexPolygon') || safeGet(rg, 'getState_Polygon', 'polygon');
+        for (const r of parseCopperPolyList(poly, MIL_TO_MM)) keepouts.push({ layer, rings: r.rings, bbox: r.bbox });
+      }
+    }
+
+    // Board outline bbox from Polylines on layer 11
+    let outlineBbox = null;
+    const rawPolys = await safe(() => api.pcb_PrimitivePolyline.getAll(), []);
+    let ox0 = Infinity, oy0 = Infinity, ox1 = -Infinity, oy1 = -Infinity;
+    for (const pl of rawPolys) {
+      if (Number(safeGet(pl, 'getState_Layer', 'layer')) !== 11) continue;
+      const poly = safeGet(pl, 'getState_Polygon', 'polygon');
+      const src = (poly && typeof poly.getSource === 'function') ? poly.getSource() : poly;
+      const ring = parsePolygonToRing(src, MIL_TO_MM);
+      for (const pt of ring) {
+        if (pt[0] < ox0) ox0 = pt[0];
+        if (pt[1] < oy0) oy0 = pt[1];
+        if (pt[0] > ox1) ox1 = pt[0];
+        if (pt[1] > oy1) oy1 = pt[1];
+      }
+    }
+    if (ox0 < ox1 && oy0 < oy1) outlineBbox = [ox0, oy0, ox1, oy1];
+
+    // Active copper stackup order
+    const layers = await safe(() => api.pcb_Layer.getAllLayers(), []);
+    const stackupOrder = layers
+      .filter((l) => l && l.layerStatus === 1 && (l.type === 'SIGNAL' || l.type === 'PLANE'))
+      .map((l) => l.id);
+
+    // Supplement stackup & copper/keepouts from raw .epcb2 via getDocumentSource() when editor APIs miss them
+    if (api.sys_FileManager && api.sys_FileManager.getDocumentSource) {
+      const docSrc = await safe(() => api.sys_FileManager.getDocumentSource(), '');
+      if (typeof docSrc === 'string' && docSrc.length > 0) {
+        supplementFromDocumentSource(docSrc, { copperRegions, keepouts, stackupOrder });
+      }
+    }
+
+    // Optional native strict DRC comparison (Fail-Closed: never treat undefined as 0 errors)
+    let drc = { executed: false, count: null, error: null };
+    if (runDrc !== false && api.pcb_Drc && api.pcb_Drc.check) {
+      try {
+        const res = await api.pcb_Drc.check(true, false, true);
+        if (Array.isArray(res)) {
+          drc = { executed: true, count: res.length, error: null };
+        } else if (res === true) {
+          drc = { executed: true, count: 0, error: null };
+        } else if (res === false) {
+          drc = { executed: true, count: 1, error: null };
+        } else {
+          drc = { executed: false, count: null, error: '当前画布未返回 DRC 结果（请手动运行一次 DRC）' };
+        }
+      } catch (e) {
+        drc = { executed: false, count: null, error: String(e) };
+      }
+    }
+
+    return {
+      name: boardName,
+      components,
+      pads,
+      traces,
+      vias,
+      copperRegions,
+      keepouts,
+      outlineBbox,
+      stackupOrder,
+      drc,
+    };
+  }
+
+  function supplementFromDocumentSource(docSrc, target) {
+    const phys = [];
+    const pourNet = new Map();
+    const lines = docSrc.split(/\r?\n/);
+    const needCopper = target.copperRegions.length === 0;
+    const needKeepout = target.keepouts.length === 0;
+
+    for (const raw of lines) {
+      const sep = raw.indexOf('||');
+      if (sep < 0) continue;
+      let head, body;
+      try {
+        head = JSON.parse(raw.slice(0, sep));
+        const bodyRaw = raw.slice(sep + 2).replace(/\|$/, '');
+        body = JSON.parse(bodyRaw);
+      } catch (_) {
+        continue;
+      }
+      if (!head || !body) continue;
+      const t = head.type;
+      if (t === 'LAYER_PHYS' && typeof body.zIndex === 'number' && body.zIndex >= 1000 && body.material === 'COPPER') {
+        try {
+          const arr = JSON.parse(head.id);
+          if (Array.isArray(arr) && typeof arr[1] === 'number') phys.push([body.zIndex, arr[1]]);
+        } catch (_) {}
+      } else if (t === 'POUR' && needCopper) {
+        const net = String(body.netName || '').trim();
+        const layer = Number(body.layerId) || 1;
+        if (head.id) pourNet.set(head.id, net);
+        if (Array.isArray(body.path)) {
+          const ring = parsePolygonToRing(body.path, MIL_TO_MM);
+          if (ring.length >= 3) target.copperRegions.push({ net, layer, rings: [ring], bbox: ringBbox(ring) });
+        }
+      } else if (t === 'POURED' && needCopper) {
+        const net = pourNet.get(body.pourId) || String(body.netName || '').trim();
+        const layer = Number(body.layerId) || 1;
+        const fills = Array.isArray(body.pourFill) ? body.pourFill : [];
+        for (const pf of fills) {
+          if (!pf || !Array.isArray(pf.path)) continue;
+          // POURED.pourFill[*].path uses 10 mil (0.254 mm) units with [outer, hole1, ...] rings
+          const scale10 = MIL_TO_MM * 10;
+          if (Array.isArray(pf.path[0])) {
+            const rings = pf.path.map((r) => parsePolygonToRing(r, scale10)).filter((r) => r.length >= 3);
+            if (rings.length) target.copperRegions.push({ net, layer, rings, bbox: ringBbox(rings[0]) });
+          } else {
+            const ring = parsePolygonToRing(pf.path, scale10);
+            if (ring.length >= 3) target.copperRegions.push({ net, layer, rings: [ring], bbox: ringBbox(ring) });
+          }
+        }
+      } else if (t === 'FILL' && needCopper) {
+        const net = String(body.netName || '').trim();
+        const layer = Number(body.layerId) || 1;
+        if (Array.isArray(body.path)) {
+          const ring = parsePolygonToRing(body.path, MIL_TO_MM);
+          if (ring.length >= 3) target.copperRegions.push({ net, layer, rings: [ring], bbox: ringBbox(ring) });
+        }
+      } else if (t === 'REGION' && needKeepout && /PROHIBIT/i.test(String(body.ruleType || ''))) {
+        const layer = Number(body.layerId) || 12;
+        if (Array.isArray(body.path)) {
+          const ring = parsePolygonToRing(body.path, MIL_TO_MM);
+          if (ring.length >= 3) target.keepouts.push({ layer, rings: [ring], bbox: ringBbox(ring) });
+        }
+      }
+    }
+    if (phys.length >= 2) {
+      phys.sort((a, b) => a[0] - b[0]);
+      target.stackupOrder.length = 0;
+      for (const [, lid] of phys) target.stackupOrder.push(lid);
+    }
+  }
+
+  function safeGet(obj, getterName, propName) {
+    if (!obj) return undefined;
+    try {
+      if (typeof obj[getterName] === 'function') return obj[getterName]();
+    } catch (_) {}
+    return obj[propName];
+  }
+
+  async function focusFindingOnCanvas(finding, edaRef) {
+    const api = edaRef || (typeof globalThis !== 'undefined' ? globalThis.eda : null);
+    if (!api) return false;
+    try {
+      if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets();
+      if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected();
+    } catch (_) {}
+    for (const net of (finding.nets || []).slice(0, 4)) {
+      try {
+        if (api.pcb_Net && api.pcb_Net.highlightNet) await api.pcb_Net.highlightNet(net);
+      } catch (_) {}
+    }
+    const pids = (finding.targetPids || []).filter(Boolean);
+    if (pids.length && api.pcb_SelectControl && api.pcb_SelectControl.doSelectPrimitives) {
+      try {
+        await api.pcb_SelectControl.doSelectPrimitives(pids);
+        if (api.dmt_EditorControl && api.dmt_EditorControl.zoomToSelectedPrimitives) {
+          await api.dmt_EditorControl.zoomToSelectedPrimitives();
+        }
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  async function clearCanvasFocus(edaRef) {
+    const api = edaRef || (typeof globalThis !== 'undefined' ? globalThis.eda : null);
+    if (!api) return;
+    try { if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets(); } catch (_) {}
+    try { if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected(); } catch (_) {}
+  }
+
+  function renderMarkdownReport(result) {
+    const lines = [
+      `# 下单前照妖镜体检报告 — ${result.boardName}`,
+      '',
+      `- **投板评分**：**${result.score} / 100**（${result.verdictText}）`,
+      `- **原生 DRC 对比**：${result.drc.executed ? (result.drc.count === 0 ? '✅ 0 错误' : `❌ ${result.drc.count} 项违规`) : '未执行'}`,
+      `- **规模统计**：${result.stats.components} 器件 / ${result.stats.pads} 焊盘 / ${result.stats.traces} 走线 / ${result.stats.vias} 过孔 / ${result.stats.nets} 网络`,
+      `- **风险统计**：P0 致命 **${result.counts.p0}** 项 · P1 高危/建议 **${result.counts.p1}** 项 · 提示 **${result.counts.info}** 项`,
+      '',
+      '> 诚实声明：仅做纯几何与电路结构防呆（不编造 50Ω/90Ω/100Ω 假阻抗数值）；全部计算在本地完成，未上传图纸。',
+      '',
+      '## 检出问题清单',
+      '',
+    ];
+    if (!result.findings.length) {
+      lines.push('未检出明显结构或高速盲区风险。');
+    } else {
+      result.findings.forEach((f, idx) => {
+        const badge = f.severity === 'P0' ? '🔴 [P0 致命]' : (f.severity === 'P1' ? '🟠 [P1 复核]' : '🔵 [提示]');
+        const loc = f.locationMm ? ` @ (${f.locationMm[0]}, ${f.locationMm[1]}) mm` : '';
+        lines.push(`### ${idx + 1}. ${badge} ${f.ruleId} · ${f.title}${loc}`);
+        lines.push(`- **焊出来会怎样**：${f.impact}`);
+        lines.push(`- **怎么改**：${f.fix}`);
+        lines.push('');
+      });
+    }
+    lines.push('---', '由开源工具 **LCEDA-Bringup 下单前照妖镜** 生成 · https://github.com/Wyy3119/lceda-bringup');
+    return lines.join('\n');
+  }
+
+  function renderShareCardCanvas(result, canvas) {
+    const W = 1080, H = 720;
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+
+    // Clean light-industrial card background
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(0, 0, W, H);
+    // Top accent bar
+    ctx.fillStyle = result.verdictColor;
+    ctx.fillRect(0, 0, W, 12);
+
+    // Header
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 38px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.fillText('下单前照妖镜 · 投板体检卡', 56, 78);
+    ctx.fillStyle = '#64748B';
+    ctx.font = '22px "Microsoft YaHei", "PingFang SC", sans-serif';
+    ctx.fillText(`工程：${result.boardName}   ·   ${result.stats.components} 器件 / ${result.stats.traces} 走线 / ${result.stats.nets} 网络`, 56, 118);
+
+    // Contrast box: DRC vs Mirror
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 2;
+    roundRect(ctx, 56, 152, 464, 154, 18);
+    ctx.fill(); ctx.stroke();
+    roundRect(ctx, 560, 152, 464, 154, 18);
+    ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#64748B';
+    ctx.font = '22px "Microsoft YaHei", sans-serif';
+    ctx.fillText('嘉立创原生 DRC', 88, 196);
+    const drcOk = result.drc.executed && result.drc.count === 0;
+    ctx.fillStyle = result.drc.executed ? (drcOk ? '#059669' : '#DC2626') : '#64748B';
+    ctx.font = 'bold 48px "Microsoft YaHei", sans-serif';
+    ctx.fillText(result.drc.executed ? (drcOk ? '0 错误 ✅' : `${result.drc.count} 项违规`) : '未执行', 88, 260);
+
+    ctx.fillStyle = '#64748B';
+    ctx.font = '22px "Microsoft YaHei", sans-serif';
+    ctx.fillText('照妖镜风险评分', 592, 196);
+    ctx.fillStyle = result.verdictColor;
+    ctx.font = 'bold 52px "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${result.score} / 100`, 592, 260);
+    ctx.font = 'bold 20px "Microsoft YaHei", sans-serif';
+    ctx.fillText(result.verdictText, 810, 256);
+
+    // Punchline banner
+    ctx.fillStyle = '#0F172A';
+    roundRect(ctx, 56, 326, 968, 52, 12);
+    ctx.fill();
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = 'bold 22px "Microsoft YaHei", sans-serif';
+    ctx.fillText(`DRC 通过 ≠ 焊出来能用！  本次拦下：P0 致命 ${result.counts.p0} 项  ·  P1 高危/建议 ${result.counts.p1} 项  ·  高速盲区 ${result.counts.hs} 项`, 82, 360);
+
+    // Top 4 issues
+    const top = result.findings.filter((f) => f.severity !== 'INFO').slice(0, 4);
+    let y = 406;
+    if (!top.length) {
+      ctx.fillStyle = '#ECFDF5';
+      roundRect(ctx, 56, y, 968, 120, 14);
+      ctx.fill();
+      ctx.fillStyle = '#047857';
+      ctx.font = 'bold 30px "Microsoft YaHei", sans-serif';
+      ctx.fillText('✅ 未发现明显电路或高速结构坑，建议按工单完成首电点测！', 88, y + 70);
+    } else {
+      for (const f of top) {
+        const isP0 = f.severity === 'P0';
+        ctx.fillStyle = isP0 ? '#FEF2F2' : '#FFFBEB';
+        ctx.strokeStyle = isP0 ? '#FECACA' : '#FDE68A';
+        roundRect(ctx, 56, y, 968, 60, 12);
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = isP0 ? '#DC2626' : '#D97706';
+        ctx.font = 'bold 19px "Microsoft YaHei", sans-serif';
+        ctx.fillText(`[${f.severity}] ${f.ruleId}`, 78, y + 37);
+        ctx.fillStyle = '#0F172A';
+        ctx.font = 'bold 20px "Microsoft YaHei", sans-serif';
+        ctx.fillText(f.title.slice(0, 40), 210, y + 37);
+        y += 69;
+      }
+    }
+
+    // Footer
+    ctx.fillStyle = '#64748B';
+    ctx.font = '18px "Microsoft YaHei", sans-serif';
+    ctx.fillText('纯本地运行 · 不上传图纸 · 开源 MIT · github.com/Wyy3119/lceda-bringup', 56, 692);
+    ctx.fillText(`v${result.version}`, 965, 692);
+    return canvas;
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  const api = {
+    VERSION,
+    MIL_TO_MM,
+    isGndNet,
+    isPowerNet,
+    decodeOhm,
+    inferRole,
+    parsePolygonToRing,
+    supplementFromDocumentSource,
+    buildAuditResult,
+    extractBoardFromEda,
+    focusFindingOnCanvas,
+    clearCanvasFocus,
+    renderMarkdownReport,
+    renderShareCardCanvas,
+  };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  } else {
+    root.BringupMirror = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);

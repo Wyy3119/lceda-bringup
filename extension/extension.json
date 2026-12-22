@@ -1,0 +1,58 @@
+{
+  "name": "lceda-bringup-mirror",
+  "uuid": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d",
+  "displayName": "下单前照妖镜 (LCEDA-Bringup)",
+  "description": "DRC 通过 ≠ 焊出来能用！专治 AI 画板与手工板焊后翻车的嘉立创原生体检插件：一键对比原生 DRC、标出 Type-C CC/I2C/去耦/高速盲区/跨分割地平面等风险，点击直达画布高亮定位，并导出可分享投板体检卡。",
+  "version": "0.8.0",
+  "publisher": "Wyy3119",
+  "engines": {
+    "eda": "^2.2.0 || ^3.0.0 || ^4.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Wyy3119/lceda-bringup"
+  },
+  "categories": ["PCB"],
+  "keywords": ["DRC", "AI PCB", "Bring-up", "High-Speed", "Type-C", "体检", "照妖镜"],
+  "images": {
+    "logo": "./images/logo.png"
+  },
+  "homepage": "https://github.com/Wyy3119/lceda-bringup",
+  "activationEvents": {},
+  "entry": "./dist/index",
+  "dependentExtensions": {},
+  "headerMenus": {
+    "home": [
+      {
+        "id": "lcedaBringupMirrorHome",
+        "title": "照妖镜",
+        "menuItems": [
+          {
+            "id": "lcedaBringupMirrorOpenHome",
+            "title": "打开下单前照妖镜",
+            "registerFn": "openMirror"
+          }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "lcedaBringupMirrorPcb",
+        "title": "照妖镜",
+        "menuItems": [
+          {
+            "id": "lcedaBringupMirrorOpenPcb",
+            "title": "一键打样前体检",
+            "registerFn": "openMirror"
+          },
+          {
+            "id": "lcedaBringupMirrorQuickPcb",
+            "title": "快速 DRC 对照提示",
+            "registerFn": "runQuickAudit"
+          }
+        ]
+      }
+    ]
+  }
+}

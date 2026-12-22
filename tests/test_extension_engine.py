@@ -1,0 +1,138 @@
+"""原生扩展 (.eext) 审计引擎回归测试：校验打包完整性、核心规则与 getDocumentSource 补全逻辑。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+EXT_DIR = ROOT / "extension"
+ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.0.eext"
+
+
+def _find_node() -> str | None:
+    return shutil.which("node") or (r"D:\node.exe" if Path(r"D:\node.exe").is_file() else None)
+
+
+class ExtensionPackageTest(unittest.TestCase):
+    def test_eext_archive_and_manifest(self) -> None:
+        self.assertTrue(EEXT_PATH.is_file(), f"缺少构建产物: {EEXT_PATH}")
+        with zipfile.ZipFile(EEXT_PATH, "r") as zf:
+            self.assertIsNone(zf.testzip())
+            names = set(zf.namelist())
+            for req in ("extension.json", "dist/index.js", "iframe/index.html", "images/logo.png", "README.md"):
+                self.assertIn(req, names)
+            manifest = json.loads(zf.read("extension.json").decode("utf-8"))
+            self.assertEqual(len(manifest["uuid"]), 32)
+            self.assertEqual(manifest["entry"], "./dist/index")
+            html = zf.read("iframe/index.html").decode("utf-8")
+            self.assertNotIn("/* __INLINE_ENGINE_JS__ */", html)
+            self.assertIn("window.BringupMirror", html)
+            # Ensure all registerFn names are exported from dist/index.js
+            entry = zf.read("dist/index.js").decode("utf-8")
+            for menus in manifest["headerMenus"].values():
+                for group in menus:
+                    for item in group["menuItems"]:
+                        fn = item["registerFn"]
+                        self.assertIn(f"function {fn}", entry)
+
+    def test_engine_rules_via_node(self) -> None:
+        node = _find_node()
+        if not node:
+            self.skipTest("Node.js unavailable")
+        script = r"""
+const assert = require('assert');
+const M = require(process.argv[1]);
+
+// 1. Clean board -> 100/100 green
+const clean = M.buildAuditResult({
+  name: 'clean_board',
+  components: [
+    { id: 'u1', designator: 'U1', name: 'STM32F103', role: 'ic', x: 20, y: 20 },
+    { id: 'c1', designator: 'C1', name: '100nF', role: 'capacitor', x: 21, y: 20 },
+    { id: 'tp1', designator: 'TP1', name: 'TP', role: 'testpoint', x: 25, y: 20 },
+  ],
+  pads: [
+    { id: 'p1', designator: 'U1', padNum: '1', net: '+3V3', x: 20, y: 20, w: 0.6, h: 0.6 },
+    { id: 'p2', designator: 'C1', padNum: '1', net: '+3V3', x: 21, y: 20, w: 0.6, h: 0.6 },
+    { id: 'p3', designator: 'C1', padNum: '2', net: 'GND', x: 22, y: 20, w: 0.6, h: 0.6 },
+    { id: 'p4', designator: 'TP1', padNum: '1', net: '+3V3', x: 25, y: 20, w: 1.0, h: 1.0 },
+  ],
+  traces: [{ id: 't1', net: '+3V3', layer: 1, x1: 20, y1: 20, x2: 25, y2: 20, w: 0.4 }],
+  vias: [],
+  copperRegions: [],
+  keepouts: [],
+  outlineBbox: [0, 0, 50, 40],
+  stackupOrder: [1, 2],
+  drc: { executed: true, count: 0 },
+});
+assert.strictEqual(clean.score, 100);
+assert.strictEqual(clean.verdict, 'pass');
+assert.strictEqual(clean.counts.p0, 0);
+assert.strictEqual(clean.counts.p1, 0);
+
+// 2. Shared CC + I2C missing pullup + BOOT0 floating + HS-07 split GND crossing via getDocumentSource()
+const target = { copperRegions: [], keepouts: [], stackupOrder: [] };
+const docSrc = [
+  '{"type":"LAYER_PHYS","id":"[\\"LAYER_PHYS\\",1]"}||{"material":"COPPER","zIndex":1000}|',
+  '{"type":"LAYER_PHYS","id":"[\\"LAYER_PHYS\\",15]"}||{"material":"COPPER","zIndex":1002}|',
+  '{"type":"LAYER_PHYS","id":"[\\"LAYER_PHYS\\",2]"}||{"material":"COPPER","zIndex":1004}|',
+  '{"type":"POUR","id":"pour1"}||{"netName":"GND","layerId":15,"path":[0,0,"L",0,1574.8,787.4,1574.8,787.4,0,0,0]}|',
+  '{"type":"POUR","id":"pour2"}||{"netName":"GND","layerId":15,"path":[1181.1,0,"L",1181.1,1574.8,2362.2,1574.8,2362.2,0,1181.1,0]}|',
+].join('\n');
+M.supplementFromDocumentSource(docSrc, target);
+assert.deepStrictEqual(target.stackupOrder, [1, 15, 2]);
+assert.strictEqual(target.copperRegions.length, 2);
+
+const bad = M.buildAuditResult({
+  name: 'bad_ai_board',
+  components: [
+    { id: 'r1', designator: 'R1', name: '0603WAF5101T5E', mpn: '0603WAF5101T5E', x: 10, y: 10 },
+    { id: 'u1', designator: 'U1', name: 'ESP32-S3', role: 'ic', x: 25, y: 20 },
+  ],
+  pads: [
+    { id: 'p1', designator: 'R1', padNum: '1', net: 'USB_CC1', x: 10, y: 10 },
+    { id: 'p2', designator: 'R1', padNum: '2', net: 'USB_CC2', x: 10, y: 11 },
+    { id: 'p3', designator: 'R1', padNum: '3', net: 'GND', x: 11, y: 10 },
+    { id: 'p4', designator: 'U1', padNum: '1', net: 'I2C_SDA', x: 25, y: 20 },
+    { id: 'p5', designator: 'U1', padNum: '2', net: 'BOOT0', x: 25, y: 21 },
+  ],
+  traces: [
+    { id: 'tr1', net: 'PCIE_TX0_P', layer: 1, x1: 10, y1: 20, x2: 40, y2: 20, w: 0.15 },
+  ],
+  vias: [],
+  copperRegions: target.copperRegions,
+  keepouts: target.keepouts,
+  outlineBbox: [0, 0, 60, 40],
+  stackupOrder: target.stackupOrder,
+  drc: { executed: true, count: 0 },
+});
+const ruleIds = new Set(bad.findings.map(f => f.ruleId));
+assert.strictEqual(bad.verdict, 'block');
+assert.ok(ruleIds.has('IF-04'), 'missing IF-04');
+assert.ok(ruleIds.has('IF-02'), 'missing IF-02');
+assert.ok(ruleIds.has('MCU-01'), 'missing MCU-01');
+assert.ok(ruleIds.has('HS-07'), 'missing HS-07 split GND crossing');
+assert.strictEqual(bad.stats.planeCheckActive, true);
+assert.strictEqual(M.decodeOhm('0603WAF5101T5E'), 5100);
+assert.strictEqual(M.decodeOhm('RC0603FR-075K1L'), 5100);
+console.log('NODE_ENGINE_OK score=' + bad.score + ' rules=' + Array.from(ruleIds).sort().join(','));
+"""
+        proc = subprocess.run(
+            [node, "-e", script, str(ENGINE_JS)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
+        self.assertIn("NODE_ENGINE_OK", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

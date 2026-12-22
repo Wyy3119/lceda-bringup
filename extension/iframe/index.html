@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>下单前照妖镜 · LCEDA-Bringup</title>
+<style>
+  :root {
+    --bg: #F4F6FA;
+    --surface: #FFFFFF;
+    --border: #E2E8F0;
+    --text: #0F172A;
+    --muted: #64748B;
+    --primary: #2563EB;
+    --p0: #DC2626;
+    --p0-bg: #FEF2F2;
+    --p0-bd: #FECACA;
+    --p1: #D97706;
+    --p1-bg: #FFFBEB;
+    --p1-bd: #FDE68A;
+    --ok: #059669;
+    --ok-bg: #ECFDF5;
+    --info: #2563EB;
+    --info-bg: #EFF6FF;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .brand { display: flex; flex-direction: column; }
+  .brand strong { font-size: 15px; letter-spacing: -0.01em; }
+  .brand span { font-size: 11px; color: var(--muted); }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  button {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: 0.12s ease;
+  }
+  button:hover { border-color: #CBD5E1; background: #F8FAFC; }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  button.primary:hover { background: #1D4ED8; }
+  .wrap { padding: 12px 14px 20px; }
+  .contrast {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+  }
+  .kpi .lbl { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .kpi .val { font-size: 24px; font-weight: 800; margin-top: 2px; line-height: 1.2; }
+  .kpi .sub { font-size: 11px; margin-top: 4px; color: var(--muted); }
+  .punch {
+    background: #0F172A;
+    color: #F8FAFC;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .filters {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .pill {
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .pill.active { background: #0F172A; color: #fff; border-color: #0F172A; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: transform 0.1s ease, box-shadow 0.12s ease;
+  }
+  .card:hover { box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08); transform: translateY(-1px); }
+  .card.P0 { border-left-color: var(--p0); background: #FFFCFC; }
+  .card.P1 { border-left-color: var(--p1); }
+  .card.INFO { border-left-color: var(--info); }
+  .card-hd { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap; }
+  .badge {
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 5px;
+  }
+  .badge.P0 { background: var(--p0-bg); color: var(--p0); border: 1px solid var(--p0-bd); }
+  .badge.P1 { background: var(--p1-bg); color: var(--p1); border: 1px solid var(--p1-bd); }
+  .badge.INFO { background: var(--info-bg); color: var(--info); }
+  .rule { font-family: Consolas, monospace; font-size: 11px; color: var(--muted); font-weight: 700; }
+  .title { font-weight: 700; font-size: 13px; color: var(--text); }
+  .row { font-size: 12px; color: #334155; margin-top: 3px; }
+  .row b { color: #0F172A; }
+  .loc { font-size: 11px; color: var(--primary); margin-top: 4px; font-weight: 600; }
+  .empty {
+    background: var(--ok-bg);
+    border: 1px solid #A7F3D0;
+    color: #065F46;
+    border-radius: 12px;
+    padding: 20px;
+    text-align: center;
+    font-weight: 700;
+  }
+  .status {
+    text-align: center;
+    padding: 28px 16px;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  .foot {
+    margin-top: 14px;
+    font-size: 11px;
+    color: var(--muted);
+    text-align: center;
+  }
+  #shareCanvas { display: none; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <strong>下单前照妖镜</strong>
+      <span id="boardMeta">DRC 通过 ≠ 焊出来能用 · 纯本地运行</span>
+    </div>
+    <div class="actions">
+      <button class="primary" id="btnScan">重新体检</button>
+      <button id="btnClear">清高亮</button>
+      <button id="btnCard">体检卡 PNG</button>
+      <button id="btnMd">报告 MD</button>
+    </div>
+  </div>
+
+  <div class="wrap" id="app">
+    <div class="status">正在读取当前 PCB 图元并执行原生 DRC 对照体检…</div>
+  </div>
+  <canvas id="shareCanvas"></canvas>
+
+<script>
+/* __INLINE_ENGINE_JS__ */
+</script>
+<script>
+(function () {
+  const M = window.BringupMirror;
+  const app = document.getElementById('app');
+  const boardMeta = document.getElementById('boardMeta');
+  let lastResult = null;
+  let activeFilter = 'ALL';
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  async function saveBlob(blob, filename) {
+    const api = (typeof globalThis !== 'undefined') ? globalThis.eda : null;
+    if (api && api.sys_FileSystem && api.sys_FileSystem.saveFile) {
+      await api.sys_FileSystem.saveFile(blob, filename);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function filteredFindings() {
+    if (!lastResult) return [];
+    const list = lastResult.findings;
+    if (activeFilter === 'P0') return list.filter((f) => f.severity === 'P0');
+    if (activeFilter === 'P1') return list.filter((f) => f.severity === 'P1');
+    if (activeFilter === 'HS') return list.filter((f) => f.isHighSpeed);
+    if (activeFilter === 'DFT') return list.filter((f) => f.category === 'dft');
+    return list;
+  }
+
+  function render() {
+    if (!lastResult) return;
+    const r = lastResult;
+    const drcLabel = !r.drc.executed ? '未执行' : (r.drc.count === 0 ? '0 错误 ✅' : `${r.drc.count} 项违规`);
+    const drcColor = !r.drc.executed ? '#64748B' : (r.drc.count === 0 ? '#059669' : '#DC2626');
+    const items = filteredFindings();
+
+    boardMeta.textContent = `${r.boardName} · ${r.stats.components} 器件 / ${r.stats.traces} 走线 / ${r.elapsedMs} ms`;
+
+    const filtersHtml = [
+      ['ALL', `全部 (${r.counts.total})`],
+      ['P0', `致命 P0 (${r.counts.p0})`],
+      ['P1', `复核 P1 (${r.counts.p1})`],
+      ['HS', `高速盲区 (${r.counts.hs})`],
+      ['DFT', `可测性 (${r.counts.info})`],
+    ].map(([k, lbl]) => `<span class="pill ${activeFilter === k ? 'active' : ''}" data-filter="${k}">${esc(lbl)}</span>`).join('');
+
+    const cardsHtml = items.length ? items.map((f, idx) => {
+      const loc = f.locationMm ? `📍 点击缩放画布定位 (${f.locationMm[0]}, ${f.locationMm[1]}) mm` : '📍 点击高亮相关网络';
+      return `<div class="card ${esc(f.severity)}" data-idx="${idx}">
+        <div class="card-hd">
+          <span class="badge ${esc(f.severity)}">${esc(f.severity)}</span>
+          <span class="rule">${esc(f.ruleId)}</span>
+          <span class="title">${esc(f.title)}</span>
+        </div>
+        <div class="row"><b>焊出来会怎样：</b>${esc(f.impact)}</div>
+        <div class="row"><b>怎么改：</b>${esc(f.fix)}</div>
+        <div class="loc">${esc(loc)}</div>
+      </div>`;
+    }).join('') : `<div class="empty">✅ 当前筛选下没有问题！${activeFilter === 'ALL' ? '（未发现明显结构坑，仍建议首电限流点测）' : ''}</div>`;
+
+    app.innerHTML = `
+      <div class="contrast">
+        <div class="kpi">
+          <div class="lbl">嘉立创原生严格 DRC</div>
+          <div class="val" style="color:${drcColor}">${esc(drcLabel)}</div>
+          <div class="sub">${r.drc.executed ? '几何与网表基础检查' : esc(r.drc.error || '当前视图跳过')}</div>
+        </div>
+        <div class="kpi">
+          <div class="lbl">照妖镜投板评分</div>
+          <div class="val" style="color:${r.verdictColor}">${r.score} <span style="font-size:14px">/ 100</span></div>
+          <div class="sub" style="color:${r.verdictColor};font-weight:700">${esc(r.verdictText)}</div>
+        </div>
+      </div>
+      <div class="punch">
+        <span>DRC 通过 ≠ 焊出来能用！</span>
+        <span>P0 ${r.counts.p0} · P1 ${r.counts.p1} · 高速 ${r.counts.hs}</span>
+      </div>
+      <div class="filters">${filtersHtml}</div>
+      <div class="list">${cardsHtml}</div>
+      <div class="foot">纯本地运行 · 不上传图纸 · 仅做几何防呆，不编造假阻抗数值${r.stats.planeCheckActive ? '' : ' · 未检测到地铜皮（跨分割检查已跳过）'} · v${esc(r.version)}</div>
+    `;
+
+    app.querySelectorAll('.pill').forEach((el) => {
+      el.addEventListener('click', () => {
+        activeFilter = el.getAttribute('data-filter');
+        render();
+      });
+    });
+
+    app.querySelectorAll('.card').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const f = items[Number(el.getAttribute('data-idx'))];
+        if (f) await M.focusFindingOnCanvas(f);
+      });
+    });
+  }
+
+  function makePreviewDemo() {
+    return M.buildAuditResult({
+      name: '示例预览（未在嘉立创内打开）',
+      components: [
+        { id: 'u1', designator: 'U1', name: 'AMS1117-3.3', role: 'regulator', x: 24, y: 32 },
+        { id: 'u2', designator: 'U2', name: 'ESP32-S3-WROOM', role: 'ic', x: 46, y: 22 },
+        { id: 'r1', designator: 'R1', name: '0603WAF5101T5E', role: 'resistor', value: '5.1k', x: 14, y: 14 },
+        { id: 'c1', designator: 'C1', name: '100nF', role: 'capacitor', x: 60, y: 12 },
+      ],
+      pads: [
+        { id: 'p1', designator: 'R1', padNum: '1', net: 'USB_CC1', x: 13.2, y: 14.3, w: 0.8, h: 0.8 },
+        { id: 'p2', designator: 'R1', padNum: '2', net: 'USB_CC2', x: 13.2, y: 13.7, w: 0.8, h: 0.8 },
+        { id: 'p3', designator: 'R1', padNum: '3', net: 'GND', x: 14.8, y: 14.0, w: 0.8, h: 0.8 },
+        { id: 'p4', designator: 'U1', padNum: '3', net: 'VBUS', x: 26.3, y: 29.5, w: 1.0, h: 1.0 },
+        { id: 'p5', designator: 'U2', padNum: '2', net: 'I2C_SDA', x: 41.0, y: 24.0, w: 0.8, h: 0.8 },
+        { id: 'p6', designator: 'C1', padNum: '1', net: 'VBUS', x: 60.0, y: 12.0, w: 0.8, h: 0.8 },
+        { id: 'p7', designator: 'C1', padNum: '2', net: 'GND', x: 61.0, y: 12.0, w: 0.8, h: 0.8 },
+      ],
+      traces: [],
+      vias: [],
+      copperRegions: [],
+      keepouts: [],
+      outlineBbox: [0, 0, 70, 45],
+      stackupOrder: [1, 2],
+      drc: { executed: true, count: 0 },
+    });
+  }
+
+  async function scan() {
+    app.innerHTML = '<div class="status">正在读取当前 PCB 图元并执行原生 DRC 对照体检…</div>';
+    try {
+      const api = (typeof globalThis !== 'undefined') ? globalThis.eda : null;
+      if (!api) {
+        lastResult = makePreviewDemo();
+        render();
+        return;
+      }
+      const board = await M.extractBoardFromEda(api, true);
+      if (!board.components.length && !board.traces.length) {
+        app.innerHTML = '<div class="status">当前未检测到打开的 PCB 图元。<br/><br/>请先在嘉立创专业版中切到一份 PCB 标签页，再点右上角「重新体检」。</div>';
+        return;
+      }
+      lastResult = M.buildAuditResult(board);
+      render();
+    } catch (err) {
+      app.innerHTML = `<div class="status" style="color:#DC2626">体检失败：${esc(err && err.message ? err.message : String(err))}</div>`;
+    }
+  }
+
+  document.getElementById('btnScan').addEventListener('click', scan);
+  document.getElementById('btnClear').addEventListener('click', () => M.clearCanvasFocus());
+  document.getElementById('btnMd').addEventListener('click', async () => {
+    if (!lastResult) return;
+    const blob = new Blob([M.renderMarkdownReport(lastResult)], { type: 'text/markdown;charset=utf-8' });
+    await saveBlob(blob, `${lastResult.boardName}_照妖镜报告.md`);
+  });
+  document.getElementById('btnCard').addEventListener('click', async () => {
+    if (!lastResult) return;
+    const canvas = document.getElementById('shareCanvas');
+    M.renderShareCardCanvas(lastResult, canvas);
+    await new Promise((resolve) => {
+      canvas.toBlob(async (blob) => {
+        if (blob) await saveBlob(blob, `${lastResult.boardName}_投板体检卡.png`);
+        resolve();
+      }, 'image/png');
+    });
+  });
+
+  scan();
+})();
+</script>
+</body>
+</html>
