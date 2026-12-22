@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.8.2';
+  const VERSION = '0.8.3';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -988,6 +988,10 @@
       verdict = 'block';
       verdictText = '红灯 · 强烈不建议打样';
       verdictColor = '#DC2626';
+    } else if (drc.executed && drc.count > 0) {
+      verdict = 'warn';
+      verdictText = '黄灯 · 先修原生 DRC 再打样';
+      verdictColor = '#D97706';
     } else if (score < 80 || p1List.length >= 3) {
       verdict = 'warn';
       verdictText = '黄灯 · 建议复核后再投板';
@@ -1467,12 +1471,12 @@
 
     ctx.fillStyle = '#64748B';
     ctx.font = '22px "Microsoft YaHei", sans-serif';
-    ctx.fillText('照妖镜风险评分', 592, 196);
+    ctx.fillText('照妖镜风险评分', 592, 194);
     ctx.fillStyle = result.verdictColor;
-    ctx.font = 'bold 52px "Microsoft YaHei", sans-serif';
-    ctx.fillText(`${result.score} / 100`, 592, 260);
+    ctx.font = 'bold 48px "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${result.score} / 100`, 592, 248);
     ctx.font = 'bold 20px "Microsoft YaHei", sans-serif';
-    ctx.fillText(result.verdictText, 810, 256);
+    ctx.fillText(result.verdictText, 592, 286);
 
     // Punchline banner
     ctx.fillStyle = '#0F172A';

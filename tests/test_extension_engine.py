@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.2.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.3.eext"
 
 
 def _find_node() -> str | None:
@@ -78,6 +78,17 @@ assert.strictEqual(clean.score, 100);
 assert.strictEqual(clean.verdict, 'pass');
 assert.strictEqual(clean.counts.p0, 0);
 assert.strictEqual(clean.counts.p1, 0);
+
+// 1b. Native DRC > 0 must prevent green "可放心打样" verdict contradiction
+const drcDirty = M.buildAuditResult({
+  name: 'drc_dirty',
+  components: [{ id: 'u1', designator: 'U1', name: 'STM32F103', role: 'ic', x: 20, y: 20 }],
+  pads: [{ id: 'p1', designator: 'U1', padNum: '1', net: 'SIG1', x: 20, y: 20 }],
+  traces: [], vias: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 50, 40], stackupOrder: [1, 2],
+  drc: { executed: true, count: 1 },
+});
+assert.strictEqual(drcDirty.verdict, 'warn');
+assert.ok(drcDirty.verdictText.includes('DRC'), 'verdictText must warn when native DRC > 0');
 
 // 2. Shared CC + I2C missing pullup + BOOT0 floating + HS-07 split GND crossing via getDocumentSource()
 const target = { copperRegions: [], keepouts: [], stackupOrder: [] };
