@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.1.eext"
 
 
 def _find_node() -> str | None:
@@ -33,8 +33,11 @@ class ExtensionPackageTest(unittest.TestCase):
             html = zf.read("iframe/index.html").decode("utf-8")
             self.assertNotIn("/* __INLINE_ENGINE_JS__ */", html)
             self.assertIn("window.BringupMirror", html)
-            # Ensure all registerFn names are exported from dist/index.js
+            # Ensure official EasyEDA Pro IIFE globalName contract (no raw ESM export!)
             entry = zf.read("dist/index.js").decode("utf-8")
+            self.assertIn("var edaEsbuildExportName =", entry)
+            self.assertNotIn("export function", entry)
+            self.assertNotIn("export default", entry)
             for menus in manifest["headerMenus"].values():
                 for group in menus:
                     for item in group["menuItems"]:

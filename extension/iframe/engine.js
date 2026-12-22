@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.8.0';
+  const VERSION = '0.8.1';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -1047,7 +1047,7 @@
   }
 
   async function extractBoardFromEda(edaRef, runDrc) {
-    const api = edaRef || (typeof globalThis !== 'undefined' ? globalThis.eda : null);
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
     if (!api) throw new Error('未检测到 eda 运行环境（请在嘉立创 EDA 专业版扩展内打开）');
 
     const safe = async (fn, fallback) => {
@@ -1357,7 +1357,7 @@
   }
 
   async function focusFindingOnCanvas(finding, edaRef) {
-    const api = edaRef || (typeof globalThis !== 'undefined' ? globalThis.eda : null);
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
     if (!api) return false;
     try {
       if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets();
@@ -1382,7 +1382,7 @@
   }
 
   async function clearCanvasFocus(edaRef) {
-    const api = edaRef || (typeof globalThis !== 'undefined' ? globalThis.eda : null);
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
     if (!api) return;
     try { if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets(); } catch (_) {}
     try { if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected(); } catch (_) {}

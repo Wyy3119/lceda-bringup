@@ -198,7 +198,7 @@
   }
 
   async function saveBlob(blob, filename) {
-    const api = (typeof globalThis !== 'undefined') ? globalThis.eda : null;
+    const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
     if (api && api.sys_FileSystem && api.sys_FileSystem.saveFile) {
       await api.sys_FileSystem.saveFile(blob, filename);
       return;
@@ -322,7 +322,7 @@
   async function scan() {
     app.innerHTML = '<div class="status">正在读取当前 PCB 图元并执行原生 DRC 对照体检…</div>';
     try {
-      const api = (typeof globalThis !== 'undefined') ? globalThis.eda : null;
+      const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
       if (!api) {
         lastResult = makePreviewDemo();
         render();
