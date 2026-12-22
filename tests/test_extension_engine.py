@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.1.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.2.eext"
 
 
 def _find_node() -> str | None:
@@ -124,6 +124,42 @@ assert.ok(ruleIds.has('HS-07'), 'missing HS-07 split GND crossing');
 assert.strictEqual(bad.stats.planeCheckActive, true);
 assert.strictEqual(M.decodeOhm('0603WAF5101T5E'), 5100);
 assert.strictEqual(M.decodeOhm('RC0603FR-075K1L'), 5100);
+
+// 3. Regression: short <0.4mm jog connecting OSC_IN to pad must NOT trigger fake HS-06 stub
+const oscOk = M.buildAuditResult({
+  name: 'osc_jog_ok',
+  components: [{ id: 'y1', designator: 'Y1', name: '8MHz', role: 'crystal', x: 20, y: 20 }],
+  pads: [
+    { id: 'yp1', designator: 'Y1', padNum: '1', net: 'OSC_IN', x: 20, y: 20, w: 0.9, h: 0.9 },
+    { id: 'cp1', designator: 'C5', padNum: '1', net: 'OSC_IN', x: 25, y: 20, w: 0.8, h: 0.8 },
+  ],
+  traces: [
+    { id: 'jog', net: 'OSC_IN', layer: 1, x1: 20, y1: 20, x2: 20.3, y2: 20, w: 0.2 },
+    { id: 'main', net: 'OSC_IN', layer: 1, x1: 20.3, y1: 20, x2: 25, y2: 20, w: 0.2 },
+  ],
+  vias: [],
+  copperRegions: [],
+  keepouts: [],
+  outlineBbox: [0, 0, 50, 40],
+  stackupOrder: [1, 2],
+  drc: { executed: true, count: 0 },
+});
+assert.ok(!oscOk.findings.some(f => f.ruleId === 'HS-06'), 'short jog caused fake HS-06 stub');
+
+// 4. True dangling stub still caught
+const oscStub = M.buildAuditResult({
+  name: 'osc_true_stub',
+  components: [{ id: 'y1', designator: 'Y1', name: '8MHz', role: 'crystal', x: 20, y: 20 }],
+  pads: [{ id: 'yp1', designator: 'Y1', padNum: '1', net: 'OSC_IN', x: 20, y: 20, w: 0.9, h: 0.9 }],
+  traces: [{ id: 'stub', net: 'OSC_IN', layer: 1, x1: 20, y1: 20, x2: 24, y2: 20, w: 0.2 }],
+  vias: [],
+  copperRegions: [],
+  keepouts: [],
+  outlineBbox: [0, 0, 50, 40],
+  stackupOrder: [1, 2],
+  drc: { executed: true, count: 0 },
+});
+assert.ok(oscStub.findings.some(f => f.ruleId === 'HS-06'), 'true stub was missed');
 console.log('NODE_ENGINE_OK score=' + bad.score + ' rules=' + Array.from(ruleIds).sort().join(','));
 """
         proc = subprocess.run(

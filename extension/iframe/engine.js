@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.8.1';
+  const VERSION = '0.8.2';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -674,7 +674,7 @@
             nets: [ip.net],
             targetPids: [ip.id, c.id, bestCap.id],
             locationMm: [round2(bestCap.x), round2(bestCap.y)],
-            impact: 'AI 自动布局常把去耦电容甩在板边——网表连着、DRC 过了，但寄生电感巨大，几乎失去滤波作用！',
+            impact: `电源脚附近未发现就近去耦电容（最近同网电容距此 ${minD.toFixed(1)} mm），走线寄生电感偏大，高频滤波能力大幅下降。`,
             fix: `把 ${bestCap.designator} 拖近到 ${c.designator}.${ip.padNum} 电源脚 3 mm 以内并直接短线打地孔。`,
           });
         }
@@ -795,23 +795,32 @@
           });
         }
       }
-      // 11. HS-06: Dangling stub
+      // 11. HS-06: Dangling stub (check against ALL net segments incl. <0.4mm jogs, arcs, pads, vias, and T-junctions)
       for (const [vk, list] of adj.entries()) {
         if (list.length !== 1) continue;
         const [s, , , ex, ey] = list[0];
         if (bendSeen.has('STUB:' + s.net)) continue;
         const len = dist(s.x1, s.y1, s.x2, s.y2);
         if (len < 0.8) continue;
-        let touchedPadOrVia = false;
+        let connected = false;
         for (const p of (padsByNet.get(s.net) || [])) {
-          if (dist(ex, ey, p.x, p.y) <= Math.max(p.w || 0.4, p.h || 0.4, 0.45)) { touchedPadOrVia = true; break; }
+          const tol = Math.max(p.w || 0.6, p.h || 0.6) * 0.75 + 0.35;
+          if (dist(ex, ey, p.x, p.y) <= tol) { connected = true; break; }
         }
-        if (!touchedPadOrVia) {
+        if (!connected) {
           for (const v of (viasByNet.get(s.net) || [])) {
-            if (dist(ex, ey, v.x, v.y) <= Math.max(v.d || 0.6, 0.5)) { touchedPadOrVia = true; break; }
+            if (dist(ex, ey, v.x, v.y) <= Math.max(v.d || 0.6, 0.6) + 0.35) { connected = true; break; }
           }
         }
-        if (!touchedPadOrVia) {
+        if (!connected) {
+          for (const other of (tracesByNet.get(s.net) || [])) {
+            if (other === s || other.id === s.id) continue;
+            if (other.layer !== s.layer) continue;
+            const segTol = Math.max(other.w || 0.2, s.w || 0.2, 0.25) + 0.25;
+            if (pointToSegDist(ex, ey, other) <= segTol) { connected = true; break; }
+          }
+        }
+        if (!connected) {
           bendSeen.add('STUB:' + s.net);
           pushFinding({
             ruleId: 'HS-06',
