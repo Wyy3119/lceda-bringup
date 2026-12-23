@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.12.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.13.0.eext"
 
 
 def _find_node() -> str | None:
@@ -420,6 +420,57 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(capSt.layer, 1, 'rollback must restore C1 to L1');
   assert.strictEqual(liveVias.size, 0, 'rollback must delete both vias');
   assert.strictEqual(liveLines.size, 1, 'rollback must leave exactly 1 original line (no duplicates)');
+
+  // 11. v0.13.0: TPCB_PrimitivePadHole tuple parsing, standalone MH pad auto-exclusion, spot dedup, shared-cap protection & L-route
+  assert.ok(Math.abs(M.parsePadHoleMm(['ROUND', 126]) - 126 * M.MIL_TO_MM) < 1e-4, 'ROUND hole tuple must decode to mm');
+  assert.ok(Math.abs(M.parsePadHoleMm(['SLOT', 40, 80]) - 80 * M.MIL_TO_MM) < 1e-4, 'SLOT hole tuple must decode max span');
+  const [sw, sh] = M.parsePadSizeMm(['ELLIPSE', 216, 216]);
+  assert.ok(Math.abs(sw - 216 * M.MIL_TO_MM) < 1e-4 && Math.abs(sh - 216 * M.MIL_TO_MM) < 1e-4);
+
+  const realMhBoard = {
+    name: 'real_mh_standalone',
+    components: [],
+    pads: [{ id: 'e4', designator: 'BOARD', padNum: 'MH', net: '', x: 4.06, y: 4.06, layer: 12, w: sw, h: sh, hole: 126 * M.MIL_TO_MM }],
+    traces: [], vias: [],
+    copperRegions: [{ net: 'GND', layer: 1, kind: 'poured', rings: [[[0.6, 0], [7.0, 0], [7.0, 6.0], [0.6, 6.0]]], bbox: [0.6, 0, 7.0, 6.0] }],
+    keepouts: [], outlineBbox: [0, 0, 60, 40], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+  };
+  assert.ok(!M.buildAuditResult(realMhBoard).findings.some(f => f.ruleId === 'POUR-02'), 'standalone MH NPTH pad must suppress POUR-02');
+
+  const uniqSpots = M.findSafeSpotsNear(10, 10, [0.0, 0.8, 1.5], { pads: [], vias: [], components: [], traces: [], outlineBbox: [0, 0, 30, 30] }, 0.5, null, 6);
+  const uniqSet = new Set(uniqSpots.map(s => s[0] + ':' + s[1]));
+  assert.strictEqual(uniqSpots.length, uniqSet.size, 'r=0.0 must not emit duplicate candidate spots');
+
+  const sharedBoard = {
+    name: 'shared_cap_guard',
+    components: [
+      { id: 'u3', designator: 'U3', name: 'IC_A', role: 'ic', x: 58, y: 22, layer: 1 },
+      { id: 'u4', designator: 'U4', name: 'IC_B', role: 'ic', x: 18, y: 31, layer: 1 },
+      { id: 'c10', designator: 'C10', name: '100nF', role: 'capacitor', x: 20, y: 31, layer: 1 },
+    ],
+    pads: [
+      { id: 'p3', designator: 'U3', padNum: '9', net: '+5V', x: 58, y: 22, layer: 1 },
+      { id: 'p4', designator: 'U4', padNum: '1', net: '+5V', x: 18, y: 31, layer: 1 },
+      { id: 'pc1', designator: 'C10', padNum: '1', net: '+5V', x: 20, y: 31, layer: 1 },
+      { id: 'pc2', designator: 'C10', padNum: '2', net: 'GND', x: 21, y: 31, layer: 1 },
+    ],
+    traces: [], vias: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 70, 45], stackupOrder: [1, 2],
+    drc: { executed: true, count: 0, summaries: [] },
+  };
+  const sharedRes = M.buildAuditResult(sharedBoard);
+  const shFind = sharedRes.findings.find(f => f.ruleId === 'HS-03');
+  assert.ok(shFind && shFind.capSharedWith === 'U4', 'must detect C10 belongs to U4');
+  assert.ok(shFind.fix.includes('新增'), 'must recommend adding a fresh 100 nF cap instead of stealing U4 cap');
+  const txShared = await M.applyPreviewFixes(sharedRes, sharedBoard, flipEda);
+  assert.strictEqual(txShared.movedComponents.length, 0, 'must NOT yank U4 decoupling cap to U3');
+  assert.ok(txShared.skipped.some(s => s.includes('U4') && s.includes('100 nF')));
+
+  const lBoard = {
+    pads: [{ id: 'blk', designator: 'R9', padNum: '1', net: 'SIG_BLOCK', x: 5, y: 5, layer: 1, w: 0.8, h: 0.8 }],
+    vias: [], traces: [],
+  };
+  const lRoute = M.buildCapRouteOptions(0, 0, 10, 10, 1, '+5V', lBoard, 'C1');
+  assert.ok(Array.isArray(lRoute) && lRoute.length === 2, 'must pick L-route around center obstacle instead of direct short');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

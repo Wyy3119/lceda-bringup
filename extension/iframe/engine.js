@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.12.0';
+  const VERSION = '0.13.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -398,6 +398,7 @@
         destLayer: f.destLayer || null,
         capId: f.capId || null,
         capDes: f.capDes || null,
+        capSharedWith: f.capSharedWith || null,
         isHighSpeed: !!f.isHighSpeed,
       });
     };
@@ -694,23 +695,38 @@
         }
         if (bestCap && minD > 10.0 && !capHit.has(c.designator + ':' + ip.net)) {
           capHit.add(c.designator + ':' + ip.net);
+          let capSharedWith = null;
+          for (const oc of comps) {
+            if (oc.designator === c.designator || (oc.role !== 'ic' && oc.role !== 'regulator')) continue;
+            const oPads = (padsByDes.get(oc.designator) || []).filter((p) => p.net === ip.net);
+            if (oPads.some((op) => dist(bestCap.x, bestCap.y, op.x, op.y) <= 6.0)) {
+              capSharedWith = oc.designator;
+              break;
+            }
+          }
+          const fixTxt = capSharedWith
+            ? `注意：${bestCap.designator} 正在就近服务 ${capSharedWith}，切勿拆走！请直接在 ${c.designator}.${ip.padNum}（${round2(ip.x)}, ${round2(ip.y)} mm）3 mm 以内新增一颗独立 100 nF 瓷片电容并短线打地孔。`
+            : `把 ${bestCap.designator}（${round2(bestCap.x)}, ${round2(bestCap.y)} mm）拖近到 ${c.designator}.${ip.padNum}（${round2(ip.x)}, ${round2(ip.y)} mm）3 mm 以内并短线打地孔。`;
           pushFinding({
             ruleId: 'HS-03',
             severity: 'P1',
             category: 'highspeed',
             isHighSpeed: true,
-            title: `去耦电容 ${bestCap.designator} 离 ${c.designator}.${ip.padNum} 过远（${minD.toFixed(1)} mm）`,
+            title: capSharedWith
+              ? `${c.designator}.${ip.padNum} 缺少就近去耦电容（最近 ${bestCap.designator} 距 ${minD.toFixed(1)} mm，属 ${capSharedWith}）`
+              : `去耦电容 ${bestCap.designator} 离 ${c.designator}.${ip.padNum} 过远（${minD.toFixed(1)} mm）`,
             target: `${c.designator}.${ip.padNum} ↔ ${bestCap.designator}`,
             nets: [ip.net],
             targetPids: [ip.id, c.id, bestCap.id],
             capId: bestCap.id,
             capDes: bestCap.designator,
+            capSharedWith,
             locationMm: [round2(bestCap.x), round2(bestCap.y)],
             destMm: [round2(ip.x), round2(ip.y)],
             destLabel: `${c.designator}.${ip.padNum}`,
             destLayer: Number(ip.layer) || 1,
             impact: `电源脚附近未发现就近去耦电容（最近同网电容距此 ${minD.toFixed(1)} mm），走线寄生电感偏大，高频滤波能力大幅下降。`,
-            fix: `把 ${bestCap.designator}（${round2(bestCap.x)}, ${round2(bestCap.y)} mm）拖近到 ${c.designator}.${ip.padNum}（${round2(ip.x)}, ${round2(ip.y)} mm）3 mm 以内并短线打地孔。`,
+            fix: fixTxt,
           });
         }
       }
@@ -1091,9 +1107,16 @@
         gndTracePts.push({ x: t.x2, y: t.y2, layer: t.layer });
       }
     }
-    const RE_MH_DES = /^(MH|MNT)\d*/i;
-    const RE_MH_META = /mount.?hole|mounting.?hole|安装孔|螺丝孔|定位孔/i;
-    const mhPads = pads.filter((p) => RE_MH_DES.test(p.designator || p.des || '') || (p.hole && p.hole >= 1.5));
+    const RE_MH_DES = /^(MH|MNT)\d*$/i;
+    const RE_MH_PAD = /^(MH|H|MNT|HOLE|NPTH)\d*$/i;
+    const RE_MH_META = /mount.?hole|mounting.?hole|安装孔|螺丝孔|定位孔|npth/i;
+    const mhPads = pads.filter((p) => {
+      const des = p.designator || p.des || '';
+      if (RE_MH_DES.test(des) || RE_MH_PAD.test(p.padNum || '')) return true;
+      if (p.hole && p.hole >= 1.5) return true;
+      if (des === 'BOARD' && p.layer === 12 && !p.net && Math.max(p.w || 0, p.h || 0) >= 3.5) return true;
+      return false;
+    });
     const mhComps = comps.filter((c) => RE_MH_DES.test(c.designator || '') || RE_MH_META.test((c.name || '') + ' ' + (c.footprint || '')));
     const deadIslands = [];
     for (const reg of regions) {
@@ -1102,9 +1125,12 @@
       if (area < 4.0) continue;
       const icx = (reg.bbox[0] + reg.bbox[2]) / 2;
       const icy = (reg.bbox[1] + reg.bbox[3]) / 2;
-      // 排除安装孔周边环形铜皮（兼容无 hole 字段的 MH* 封装器件）
-      if (mhPads.some((mp) => dist(icx, icy, mp.x, mp.y) <= Math.max(3.5, (mp.hole || 3.0) * 1.1))) continue;
-      if (mhComps.some((mc) => dist(icx, icy, mc.x, mc.y) <= 4.0)) continue;
+      // 自动排除安装孔/定位孔周边隔离铜皮（兼容独立焊盘 MH/NPTH、TPCB_PrimitivePadHole 元组与大尺寸无网络多层孔）
+      if (mhPads.some((mp) => {
+        const exclR = Math.max(4.0, Math.max(mp.w || 0, mp.h || 0) * 0.85, (mp.hole || 3.0) * 1.25);
+        return dist(icx, icy, mp.x, mp.y) <= exclR;
+      })) continue;
+      if (mhComps.some((mc) => dist(icx, icy, mc.x, mc.y) <= 4.2)) continue;
       if (gndViasIsland.some((v) => pointInRegion(v.x, v.y, reg))) continue;
       if (gndPadsIsland.some((p) => ((p.layer === reg.layer || p.layer === 12) && pointInRegion(p.x, p.y, reg)))) continue;
       if (gndTracePts.some((pt) => pt.layer === reg.layer && pointInRegion(pt.x, pt.y, reg))) continue;
@@ -1249,6 +1275,30 @@
     return regs;
   }
 
+  function parsePadHoleMm(raw) {
+    if (raw == null) return 0;
+    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, raw) * MIL_TO_MM;
+    if (Array.isArray(raw)) {
+      // EasyEDA Pro V4.1+ TPCB_PrimitivePadHole: ['ROUND', diaMil] 或 ['SLOT', wMil, lenMil]
+      const nums = raw.slice(1).filter((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
+      return nums.length ? Math.max(...nums) * MIL_TO_MM : 0;
+    }
+    if (typeof raw === 'object') {
+      const v = raw.diameter ?? raw.holeDiameter ?? raw.d ?? raw.width ?? raw.size;
+      if (typeof v === 'number' && Number.isFinite(v)) return Math.max(0, v) * MIL_TO_MM;
+    }
+    return 0;
+  }
+
+  function parsePadSizeMm(raw) {
+    if (Array.isArray(raw)) {
+      const w = typeof raw[1] === 'number' && Number.isFinite(raw[1]) ? Math.abs(raw[1]) * MIL_TO_MM : 0.6;
+      const h = typeof raw[2] === 'number' && Number.isFinite(raw[2]) ? Math.abs(raw[2]) * MIL_TO_MM : w;
+      if (w > 0 || h > 0) return [w || 0.6, h || w || 0.6];
+    }
+    return [0.6, 0.6];
+  }
+
   async function extractBoardFromEda(edaRef, runDrc) {
     const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
     if (!api) throw new Error('未检测到 eda 运行环境（请在嘉立创 EDA 专业版扩展内打开）');
@@ -1293,8 +1343,8 @@
           if (pid && seenPadIds.has(pid)) continue;
           if (pid) seenPadIds.add(pid);
           const padShape = safeGet(p, 'getState_Pad', 'pad');
-          const pw = (Array.isArray(padShape) && typeof padShape[1] === 'number') ? padShape[1] * MIL_TO_MM : 0.6;
-          const ph = (Array.isArray(padShape) && typeof padShape[2] === 'number') ? padShape[2] * MIL_TO_MM : pw;
+          const [pw, ph] = parsePadSizeMm(padShape);
+          const holeMm = parsePadHoleMm(safeGet(p, 'getState_HoleDiameter', 'holeDiameter') ?? safeGet(p, 'getState_Hole', 'hole'));
           pads.push({
             id: pid,
             designator: des,
@@ -1305,17 +1355,20 @@
             layer: Number(safeGet(p, 'getState_Layer', 'layer')) || layer,
             w: pw,
             h: ph,
+            hole: holeMm,
           });
         }
       }
     }
 
-    // Standalone pads
+    // Standalone pads (含 MH/NPTH 安装孔、测试焊盘与自定义独立焊盘)
     const rawPads = await safe(() => api.pcb_PrimitivePad.getAll(), []);
     for (const p of rawPads) {
       const pid = safeGet(p, 'getState_PrimitiveId', 'primitiveId');
       if (pid && seenPadIds.has(pid)) continue;
       if (pid) seenPadIds.add(pid);
+      const [pw, ph] = parsePadSizeMm(safeGet(p, 'getState_Pad', 'pad'));
+      const holeMm = parsePadHoleMm(safeGet(p, 'getState_HoleDiameter', 'holeDiameter') ?? safeGet(p, 'getState_Hole', 'hole'));
       pads.push({
         id: pid,
         designator: 'BOARD',
@@ -1324,9 +1377,9 @@
         x: (Number(safeGet(p, 'getState_X', 'x')) || 0) * MIL_TO_MM,
         y: (Number(safeGet(p, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
         layer: Number(safeGet(p, 'getState_Layer', 'layer')) || 12,
-        w: 0.6,
-        h: 0.6,
-        hole: (Number(safeGet(p, 'getState_HoleDiameter', 'holeDiameter') || safeGet(p, 'getState_Hole', 'hole')) || 0) * MIL_TO_MM,
+        w: pw,
+        h: ph,
+        hole: holeMm,
       });
     }
 
@@ -1616,6 +1669,65 @@
     try { if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected(); } catch (_) {}
   }
 
+  function segToSegDist(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) {
+    const orient = (px, py, qx, qy, rx, ry) => (qy - py) * (rx - qx) - (qx - px) * (ry - qy);
+    const onSeg = (px, py, qx, qy, rx, ry) => rx <= Math.max(px, qx) + 1e-9 && rx >= Math.min(px, qx) - 1e-9 && ry <= Math.max(py, qy) + 1e-9 && ry >= Math.min(py, qy) - 1e-9;
+    const o1 = orient(ax1, ay1, ax2, ay2, bx1, by1), o2 = orient(ax1, ay1, ax2, ay2, bx2, by2);
+    const o3 = orient(bx1, by1, bx2, by2, ax1, ay1), o4 = orient(bx1, by1, bx2, by2, ax2, ay2);
+    if ((o1 * o2 < 0) && (o3 * o4 < 0)) return 0;
+    if (Math.abs(o1) < 1e-9 && onSeg(ax1, ay1, ax2, ay2, bx1, by1)) return 0;
+    if (Math.abs(o2) < 1e-9 && onSeg(ax1, ay1, ax2, ay2, bx2, by2)) return 0;
+    if (Math.abs(o3) < 1e-9 && onSeg(bx1, by1, bx2, by2, ax1, ay1)) return 0;
+    if (Math.abs(o4) < 1e-9 && onSeg(bx1, by1, bx2, by2, ax2, ay2)) return 0;
+    const sa = { x1: ax1, y1: ay1, x2: ax2, y2: ay2 };
+    const sb = { x1: bx1, y1: by1, x2: bx2, y2: by2 };
+    return Math.min(
+      pointToSegDist(ax1, ay1, sb),
+      pointToSegDist(ax2, ay2, sb),
+      pointToSegDist(bx1, by1, sa),
+      pointToSegDist(bx2, by2, sa),
+    );
+  }
+
+  function isSegClear(x1, y1, x2, y2, layer, net, widthMm, board, excludeDes, minClearMm) {
+    const halfW = (widthMm || 0.3) * 0.5;
+    const clr = (minClearMm == null ? 0.18 : minClearMm) + halfW;
+    const seg = { x1, y1, x2, y2 };
+    for (const p of (board.pads || [])) {
+      if (excludeDes && (p.designator || p.des) === excludeDes) continue;
+      if (p.net && net && p.net === net) continue;
+      const isTht = p.layer === 12 || (p.hole && p.hole > 0);
+      if (!isTht && p.layer != null && p.layer !== layer) continue;
+      const pr = Math.max(p.w || 0.5, p.h || 0.5, p.hole || 0) * 0.5;
+      if (pointToSegDist(p.x, p.y, seg) < clr + pr) return false;
+    }
+    for (const v of (board.vias || [])) {
+      if (v.net && net && v.net === net) continue;
+      if (pointToSegDist(v.x, v.y, seg) < clr + (v.d || 0.6) * 0.5) return false;
+    }
+    for (const t of (board.traces || [])) {
+      if (t.layer !== layer) continue;
+      if (t.net && net && t.net === net) continue;
+      if (segToSegDist(x1, y1, x2, y2, t.x1, t.y1, t.x2, t.y2) < clr + (t.w || 0.2) * 0.5) return false;
+    }
+    return true;
+  }
+
+  function buildCapRouteOptions(px, py, dx, dy, layer, net, board, excludeDes) {
+    const candidates = [
+      [[px, py, dx, dy]],
+      [[px, py, dx, py], [dx, py, dx, dy]],
+      [[px, py, px, dy], [px, dy, dx, dy]],
+    ];
+    for (const segs of candidates) {
+      const clean = segs.filter(([a, b, c, d]) => dist(a, b, c, d) > 0.05);
+      if (clean.length && clean.every(([a, b, c, d]) => isSegClear(a, b, c, d, layer, net, 0.30, board, excludeDes, 0.16))) {
+        return clean;
+      }
+    }
+    return null;
+  }
+
   function findSafeSpotsNear(tx, ty, radiiMm, board, minClearMm, excludeDes, maxCount, targetLayer) {
     const pads = board.pads || [];
     const vias = board.vias || [];
@@ -1624,13 +1736,20 @@
     const bb = board.outlineBbox;
     const angles = 12;
     const out = [];
+    const seen = new Set();
     const cap = maxCount || 8;
-    const isMhComp = (c) => /^(MH|MNT)\d*/i.test(c.designator || '') || /mount.?hole|mounting.?hole|安装孔|螺丝孔|定位孔/i.test((c.name || '') + ' ' + (c.footprint || ''));
+    const isMhComp = (c) => /^(MH|MNT)\d*$/i.test(c.designator || '') || /mount.?hole|mounting.?hole|安装孔|螺丝孔|定位孔|npth/i.test((c.name || '') + ' ' + (c.footprint || ''));
+    const isMhPad = (p) => /^(MH|H|MNT|HOLE|NPTH)\d*$/i.test(p.padNum || '') || (p.hole && p.hole >= 1.5) || ((p.designator || p.des) === 'BOARD' && p.layer === 12 && !p.net && Math.max(p.w || 0, p.h || 0) >= 3.5);
     for (const r of radiiMm) {
-      for (let k = 0; k < angles; k++) {
-        const ang = (Math.PI * 2 * k) / angles;
+      const nAng = r === 0 ? 1 : angles;
+      for (let k = 0; k < nAng; k++) {
+        const ang = (Math.PI * 2 * k) / nAng;
         const cx = tx + Math.cos(ang) * r;
         const cy = ty + Math.sin(ang) * r;
+        const kx = round2(cx), ky = round2(cy);
+        const sKey = `${kx}:${ky}`;
+        if (seen.has(sKey)) continue;
+        seen.add(sKey);
         if (bb) {
           if (cx < bb[0] + 0.9 || cx > bb[2] - 0.9 || cy < bb[1] + 0.9 || cy > bb[3] - 0.9) continue;
         }
@@ -1640,12 +1759,12 @@
           const isTht = p.layer === 12 || (p.hole && p.hole > 0);
           if (targetLayer != null && !isTht && p.layer != null && p.layer !== targetLayer) continue;
           const pr = Math.max(p.w || 0.5, p.h || 0.5, p.hole || 0) * 0.5;
-          const extra = (p.hole && p.hole >= 1.5) ? 1.2 : 0;
+          const extra = isMhPad(p) ? 1.2 : 0;
           if (dist(cx, cy, p.x, p.y) < minClearMm + pr + extra) { ok = false; break; }
         }
         if (!ok) continue;
         for (const c of comps) {
-          if (isMhComp(c) && dist(cx, cy, c.x, c.y) < 3.6) { ok = false; break; }
+          if (isMhComp(c) && dist(cx, cy, c.x, c.y) < 3.8) { ok = false; break; }
         }
         if (!ok) continue;
         for (const v of vias) {
@@ -1667,7 +1786,7 @@
           }
           if (!ok) continue;
         }
-        out.push([round2(cx), round2(cy)]);
+        out.push([kx, ky]);
         if (out.length >= cap) return out;
       }
     }
@@ -1871,14 +1990,24 @@
       }
     }
 
-    // 2. HS-03: 多方案原子协同修复（拆旧末端短线 → 移+旋转/按层避障换背面 → 实时回读焊盘 → 补电源短线(换层加过孔) + GND 过孔 → 重建覆铜 → DRC 门禁！）
+    // 2. HS-03: 归属保护（不拆其他芯片的去耦电容）+ 几何预审 + L型正交绕线 + 避障过孔 + 原子回滚
     const hs03 = findings.filter((f) => f.ruleId === 'HS-03' && f.capId && f.destMm).slice(0, 3);
     if (hs03.length && api.pcb_PrimitiveComponent && api.pcb_PrimitiveComponent.modify) {
       for (const f of hs03) {
         const [dx, dy] = f.destMm;
         const pwrNet = (f.nets && f.nets[0]) || '';
+        const destLayer = f.destLayer || 1;
+        // 若最近同网电容正在就近服务另一颗 IC（如 C10 服务 U4），绝不能跨板拆走，改推荐新增空位！
+        if (f.capSharedWith) {
+          const recL1 = findSafeSpotsNear(dx, dy, [2.2, 2.9, 3.6, 4.4], board, 1.5, null, 1, destLayer);
+          const recL2 = findSafeSpotsNear(dx, dy, [2.2, 2.9, 3.6, 4.4], board, 1.5, null, 1, destLayer === 1 ? 2 : 1);
+          const spotTxt = recL1.length
+            ? `L${destLayer} (${recL1[0][0]}, ${recL1[0][1]}) mm`
+            : (recL2.length ? `L${destLayer === 1 ? 2 : 1} (${recL2[0][0]}, ${recL2[0][1]}) mm` : '周边暂未找到空位');
+          tx.skipped.push(`HS-03 ${f.destLabel}：${f.capDes} 正在就近服务 ${f.capSharedWith}，已保护未拆走；建议在 ${spotTxt} 新增独立 100 nF 电容`);
+          continue;
+        }
         const oldPads = (board.pads || []).filter((p) => (p.designator || p.des) === f.capDes);
-        // 识别只连接到旧电容焊盘附近（≤1.2 mm）且较短（≤8 mm）的末端旧短线
         let activeOldTraces = (board.traces || []).filter((t) => {
           if (!t.id) return false;
           if (t.net !== pwrNet && !isGndNet(t.net)) return false;
@@ -1893,38 +2022,46 @@
         const origY = Number(safeGet(raw, 'getState_Y', 'y'));
         const origRot = Number(safeGet(raw, 'getState_Rotation', 'rotation')) || 0;
         const origLayer = Number(safeGet(raw, 'getState_Layer', 'layer')) || 1;
-        const destLayer = f.destLayer || origLayer || 1;
+        const targetDestLayer = f.destLayer || origLayer || 1;
         const candidateLayers = origLayer === 1 ? [1, 2] : [2, 1];
         const primIdOf = (obj) => safeGet(obj, 'getState_PrimitiveId', 'primitiveId') || (typeof obj === 'string' ? obj : null);
+        const topErrTxt = (chk) => (chk && chk.summaries && chk.summaries[0]) ? ` [${chk.summaries[0].slice(0, 40)}]` : '';
 
         let solved = false;
         let tries = 0;
+        let skippedPre = 0;
         outer:
         for (const candLayer of candidateLayers) {
-          // 按目标层独立避障寻位（换背面时不受顶层贴片阻挡，仍严格避开过孔、安装孔与通孔焊盘）
-          const spots = findSafeSpotsNear(dx, dy, [2.2, 2.9, 3.6, 4.4], board, 1.5, f.capDes, 3, candLayer);
+          const spots = findSafeSpotsNear(dx, dy, [2.2, 2.9, 3.6, 4.4, 5.2], board, 1.5, f.capDes, 6, candLayer);
+          let layerTries = 0;
           for (const spot of spots) {
-            if (tries >= 6) break outer;
-            tries++;
+            if (tries >= 6 || layerTries >= 3) break;
             const angDeg = Math.round(((Math.atan2(dy - spot[1], dx - spot[0]) * 180) / Math.PI + 360) % 360 / 90) * 90 % 360;
+            // 同层预检直线或 L 型正交走线净空，明显撞线时跳过以免无谓改动画布
+            const preSegs = (candLayer === targetDestLayer && (board.traces || []).length)
+              ? buildCapRouteOptions(spot[0], spot[1], dx, dy, candLayer, pwrNet, board, f.capDes)
+              : null;
+            if (candLayer === targetDestLayer && (board.traces || []).length && !preSegs) {
+              skippedPre++;
+              continue;
+            }
+            tries++;
+            layerTries++;
             const grp = { createdViaIds: [], createdLineIds: [], deletedLines: [], movedComponents: [], modifiedPours: [] };
             try {
               if (wasLocked) {
                 try { await api.pcb_PrimitiveComponent.modify(f.capId, { primitiveLock: false }); } catch (_) {}
               }
-              // Step A: 拆旧末端短线（保存完整参数以供回滚并追踪重建后的新 ID）
               if (activeOldTraces.length && api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.delete) {
                 const delIds = activeOldTraces.map((t) => t.id);
                 await api.pcb_PrimitiveLine.delete(delIds);
                 grp.deletedLines.push(...activeOldTraces.map((t) => ({ id: t.id, net: t.net, layer: t.layer, x1: t.x1, y1: t.y1, x2: t.x2, y2: t.y2, w: t.w })));
               }
-              // Step B: 移位 + 旋转 + 必要时换背面
               const modOpts = { x: spot[0] / MIL_TO_MM, y: spot[1] / MIL_TO_MM, rotation: angDeg };
               if (candLayer !== origLayer) modOpts.layer = candLayer;
               await api.pcb_PrimitiveComponent.modify(f.capId, modOpts);
               grp.movedComponents.push({ id: f.capId, designator: f.capDes, fromX: origX, fromY: origY, fromRot: origRot, fromLayer: origLayer, wasLocked });
 
-              // Step C: 回读移动后实时焊盘坐标并协调连新电源短线（异层自动补换层过孔）+ GND 地孔
               const movedPins = (api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId
                 ? (await api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(f.capId))
                 : safeGet(await api.pcb_PrimitiveComponent.get(f.capId), 'getState_Pads', 'pads')) || [];
@@ -1935,42 +2072,44 @@
                   const py = (Number(safeGet(pin, 'getState_Y', 'y')) || 0) * MIL_TO_MM;
                   const pLayer = candLayer === 2 ? 2 : 1;
                   if (pNet === pwrNet && Number.isFinite(px) && Number.isFinite(py)) {
-                    if (pLayer !== destLayer && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                      // 背面贴装时先向目标脚伸出 0.7 mm 打电源换层孔，再从目标层短线接入 IC 电源脚
-                      const txDir = dx - px, tyDir = dy - py;
-                      const tLen = Math.hypot(txDir, tyDir) || 1;
-                      const step = Math.min(0.7, tLen * 0.5);
-                      const vx = px + (txDir / tLen) * step;
-                      const vy = py + (tyDir / tLen) * step;
-                      const pl1 = await api.pcb_PrimitiveLine.create(pwrNet, pLayer, px / MIL_TO_MM, py / MIL_TO_MM, vx / MIL_TO_MM, vy / MIL_TO_MM, 0.35 / MIL_TO_MM);
-                      const pl1Id = primIdOf(pl1);
-                      if (pl1Id) grp.createdLineIds.push(pl1Id);
-                      const pv = await api.pcb_PrimitiveVia.create(pwrNet, vx / MIL_TO_MM, vy / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
+                    if (pLayer !== targetDestLayer && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
+                      const viaSpots = findSafeSpotsNear(px, py, [0.8, 1.2, 1.6], board, 0.50, f.capDes, 1, pLayer);
+                      const vpt = viaSpots[0] || [px + ((dx - px) / (Math.hypot(dx - px, dy - py) || 1)) * 0.7, py + ((dy - py) / (Math.hypot(dx - px, dy - py) || 1)) * 0.7];
+                      const p1Segs = buildCapRouteOptions(px, py, vpt[0], vpt[1], pLayer, pwrNet, board, f.capDes) || [[px, py, vpt[0], vpt[1]]];
+                      for (const [ax, ay, bx, by] of p1Segs) {
+                        const pl1 = await api.pcb_PrimitiveLine.create(pwrNet, pLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM);
+                        const pl1Id = primIdOf(pl1);
+                        if (pl1Id) grp.createdLineIds.push(pl1Id);
+                      }
+                      const pv = await api.pcb_PrimitiveVia.create(pwrNet, vpt[0] / MIL_TO_MM, vpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
                       const pvid = primIdOf(pv);
                       if (pvid) grp.createdViaIds.push(pvid);
-                      const pl2 = await api.pcb_PrimitiveLine.create(pwrNet, destLayer, vx / MIL_TO_MM, vy / MIL_TO_MM, dx / MIL_TO_MM, dy / MIL_TO_MM, 0.35 / MIL_TO_MM);
-                      const pl2Id = primIdOf(pl2);
-                      if (pl2Id) grp.createdLineIds.push(pl2Id);
+                      const p2Segs = buildCapRouteOptions(vpt[0], vpt[1], dx, dy, targetDestLayer, pwrNet, board, f.capDes) || [[vpt[0], vpt[1], dx, dy]];
+                      for (const [ax, ay, bx, by] of p2Segs) {
+                        const pl2 = await api.pcb_PrimitiveLine.create(pwrNet, targetDestLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM);
+                        const pl2Id = primIdOf(pl2);
+                        if (pl2Id) grp.createdLineIds.push(pl2Id);
+                      }
                     } else {
-                      const nl = await api.pcb_PrimitiveLine.create(pwrNet, pLayer, px / MIL_TO_MM, py / MIL_TO_MM, dx / MIL_TO_MM, dy / MIL_TO_MM, 0.35 / MIL_TO_MM);
-                      const nlid = primIdOf(nl);
-                      if (nlid) grp.createdLineIds.push(nlid);
+                      const pSegs = buildCapRouteOptions(px, py, dx, dy, pLayer, pwrNet, board, f.capDes) || [[px, py, dx, dy]];
+                      for (const [ax, ay, bx, by] of pSegs) {
+                        const nl = await api.pcb_PrimitiveLine.create(pwrNet, pLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM);
+                        const nlid = primIdOf(nl);
+                        if (nlid) grp.createdLineIds.push(nlid);
+                      }
                     }
                   } else if (isGndNet(pNet) && Number.isFinite(px) && Number.isFinite(py) && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                    const vxDir = px - dx, vyDir = py - dy;
-                    const vLen = Math.hypot(vxDir, vyDir) || 1;
-                    const gx = px + (vxDir / vLen) * 0.9;
-                    const gy = py + (vyDir / vLen) * 0.9;
-                    const gl = await api.pcb_PrimitiveLine.create(pNet, pLayer, px / MIL_TO_MM, py / MIL_TO_MM, gx / MIL_TO_MM, gy / MIL_TO_MM, 0.35 / MIL_TO_MM);
+                    const gSpots = findSafeSpotsNear(px, py, [0.9, 1.3, 1.7], board, 0.50, f.capDes, 1, pLayer);
+                    const gpt = gSpots[0] || [px + ((px - dx) / (Math.hypot(px - dx, py - dy) || 1)) * 0.9, py + ((py - dy) / (Math.hypot(px - dx, py - dy) || 1)) * 0.9];
+                    const gl = await api.pcb_PrimitiveLine.create(pNet, pLayer, px / MIL_TO_MM, py / MIL_TO_MM, gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM);
                     const glid = primIdOf(gl);
                     if (glid) grp.createdLineIds.push(glid);
-                    const gv = await api.pcb_PrimitiveVia.create(pNet, gx / MIL_TO_MM, gy / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
+                    const gv = await api.pcb_PrimitiveVia.create(pNet, gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
                     const gvid = primIdOf(gv);
                     if (gvid) grp.createdViaIds.push(gvid);
                   }
                 }
               }
-              // Step D: 重建覆铜 + 严格 DRC 验收
               if (api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
                 try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
               }
@@ -1978,7 +2117,7 @@
               if (chk && currDrcCount != null && chk.count > currDrcCount) {
                 const rbRes = await rollbackGroup(api, grp);
                 if (rbRes && rbRes.recreatedLines && rbRes.recreatedLines.length) activeOldTraces = rbRes.recreatedLines;
-                tx.attempts.push(`HS-03 ${f.capDes} [L${candLayer} (${spot[0]},${spot[1]}) ${angDeg}°]: DRC ${currDrcCount}→${chk.count} 已整组回退`);
+                tx.attempts.push(`HS-03 ${f.capDes} [L${candLayer} (${spot[0]},${spot[1]}) ${angDeg}°]: DRC ${currDrcCount}→${chk.count}${topErrTxt(chk)} 已整组回退`);
                 continue;
               }
               if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
@@ -1988,7 +2127,7 @@
               tx.movedComponents.push(...grp.movedComponents);
               tx.rebuiltPours = true;
               const sideTxt = candLayer === origLayer ? `L${candLayer}` : `L${candLayer}(换背面+换层孔)`;
-              tx.actions.push(`[协同修复 ${sideTxt}] 拆旧线 ${grp.deletedLines.length} 段 → 移+转 ${f.capDes} (${spot[0]}, ${spot[1]}) ${angDeg}° → 补新连线 ${grp.createdLineIds.length} 段 + 过孔 ${grp.createdViaIds.length} 颗`);
+              tx.actions.push(`[协同修复 ${sideTxt}] 拆旧线 ${grp.deletedLines.length} 段 → 移+转 ${f.capDes} (${spot[0]}, ${spot[1]}) ${angDeg}° → L型/直连 ${grp.createdLineIds.length} 段 + 过孔 ${grp.createdViaIds.length} 颗`);
               solved = true;
               break outer;
             } catch (e) {
@@ -2002,7 +2141,7 @@
           if (api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
             try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
           }
-          tx.skipped.push(`HS-03 ${f.capDes}：已自动尝试 ${tries} 组「拆线+移转+换层+重连+打孔」方案均未过 DRC，已完整还原；建议用「AI 修复」或手动就近重摆并补一颗独立 100 nF`);
+          tx.skipped.push(`HS-03 ${f.capDes}：预检跳过 ${skippedPre} 处、实测回退 ${tries} 组方案均未过 DRC，已完整还原；建议用「AI 修复」或手动就近重摆`);
         }
       }
     }
@@ -2248,6 +2387,10 @@
     renderMarkdownReport,
     renderAiFixPrompt,
     renderShareCardCanvas,
+    parsePadHoleMm,
+    parsePadSizeMm,
+    buildCapRouteOptions,
+    findSafeSpotsNear,
     findSafeSpotNear,
     applyPreviewFixes,
     rollbackPreviewFixes,
