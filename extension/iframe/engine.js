@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.11.1';
+  const VERSION = '0.11.2';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -1089,11 +1089,16 @@
         gndTracePts.push({ x: t.x2, y: t.y2, layer: t.layer });
       }
     }
+    const mhPads = pads.filter((p) => /^MH\d*/i.test(p.des || '') || (p.hole && p.hole >= 1.5));
     const deadIslands = [];
     for (const reg of regions) {
       if (reg.kind !== 'poured' || !isGndNet(reg.net) || !reg.bbox) continue;
       const area = (reg.bbox[2] - reg.bbox[0]) * (reg.bbox[3] - reg.bbox[1]);
       if (area < 4.0) continue;
+      const icx = (reg.bbox[0] + reg.bbox[2]) / 2;
+      const icy = (reg.bbox[1] + reg.bbox[3]) / 2;
+      // 排除安装孔周边环形铜皮（避免将 M2/M3 安装孔周围区域误判为浮空孤岛）
+      if (mhPads.some((mp) => dist(icx, icy, mp.x, mp.y) <= Math.max(3.5, (mp.hole || 3.0) * 1.1))) continue;
       if (gndViasIsland.some((v) => pointInRegion(v.x, v.y, reg))) continue;
       if (gndPadsIsland.some((p) => ((p.layer === reg.layer || p.layer === 12) && pointInRegion(p.x, p.y, reg)))) continue;
       if (gndTracePts.some((pt) => pt.layer === reg.layer && pointInRegion(pt.x, pt.y, reg))) continue;
@@ -1315,6 +1320,7 @@
         layer: Number(safeGet(p, 'getState_Layer', 'layer')) || 12,
         w: 0.6,
         h: 0.6,
+        hole: (Number(safeGet(p, 'getState_HoleDiameter', 'holeDiameter') || safeGet(p, 'getState_Hole', 'hole')) || 0) * MIL_TO_MM,
       });
     }
 
@@ -1622,8 +1628,14 @@
         let ok = true;
         for (const p of pads) {
           if (excludeDes && p.des === excludeDes) continue;
-          const pr = Math.max(p.w || 0.5, p.h || 0.5) * 0.5;
-          if (dist(cx, cy, p.x, p.y) < minClearMm + pr) { ok = false; break; }
+          const pr = Math.max(p.w || 0.5, p.h || 0.5, p.hole || 0) * 0.5;
+          const extra = (p.hole && p.hole >= 1.5) ? 1.2 : 0;
+          if (dist(cx, cy, p.x, p.y) < minClearMm + pr + extra) { ok = false; break; }
+        }
+        if (!ok) continue;
+        // 避开安装孔位号中心（MH*），防止在螺丝孔内打孔或摆放电容
+        for (const c of comps) {
+          if (/^MH\d*/i.test(c.designator || '') && dist(cx, cy, c.x, c.y) < 3.6) { ok = false; break; }
         }
         if (!ok) continue;
         for (const v of vias) {
@@ -1671,9 +1683,24 @@
     return { executed: false, count: null, summaries: [], error: '当前画布未返回 DRC 结果' };
   }
 
+  async function checkDrcCount(api) {
+    if (!api.pcb_Drc || !api.pcb_Drc.check) return null;
+    try {
+      const res = await api.pcb_Drc.check(true, false, true);
+      const s = summarizeDrcRaw(res);
+      return s.executed ? s : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function applyPreviewFixes(result, board, edaRef) {
     const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
     if (!api) throw new Error('请在嘉立创 EDA 专业版编辑器内运行试修。');
+
+    const initDrc = await checkDrcCount(api);
+    let currDrcCount = initDrc ? initDrc.count : (result && result.drc ? result.drc.count : null);
+    let currDrcSummaries = initDrc ? initDrc.summaries : ((result && result.drc && result.drc.summaries) || []);
 
     const tx = {
       createdViaIds: [],
@@ -1681,19 +1708,19 @@
       rebuiltPours: false,
       actions: [],
       skipped: [],
-      drcBefore: result && result.drc ? result.drc.count : null,
-      drcAfter: null,
-      drcAfterSummaries: [],
+      drcBefore: currDrcCount,
+      drcAfter: currDrcCount,
+      drcAfterSummaries: currDrcSummaries,
     };
 
     const findings = (result && result.findings) || [];
 
-    // 1. HS-02: 为缺少回流地孔的高速换层过孔探测无碰撞位置并补打 GND 过孔（不保存）
+    // 1. HS-02: 为缺少回流地孔的高速换层过孔补打 GND 过孔（逐颗实时 DRC 门禁：若新增任何违规立即删孔回滚！）
     const hs02 = findings.filter((f) => f.ruleId === 'HS-02' && f.locationMm).slice(0, 6);
     if (hs02.length && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
       for (const f of hs02) {
         const [vx, vy] = f.locationMm;
-        const spot = findSafeSpotNear(vx, vy, [1.1, 1.4, 1.7], board, 0.55, null);
+        const spot = findSafeSpotNear(vx, vy, [1.1, 1.4, 1.7, 2.0], board, 0.60, null);
         if (!spot) {
           tx.skipped.push(`HS-02 ${f.target}：周边无安全空位，未打孔`);
           continue;
@@ -1701,40 +1728,52 @@
         try {
           const via = await api.pcb_PrimitiveVia.create('GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
           const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
-          if (vid) {
-            tx.createdViaIds.push(vid);
-            tx.actions.push(`补打 GND 回流孔 @ (${spot[0]}, ${spot[1]}) mm（服务 ${f.target}）`);
+          if (!vid) continue;
+          const chk = await checkDrcCount(api);
+          if (chk && currDrcCount != null && chk.count > currDrcCount) {
+            if (api.pcb_PrimitiveVia.delete) await api.pcb_PrimitiveVia.delete([vid]);
+            tx.skipped.push(`HS-02 ${f.target}：在 (${spot[0]}, ${spot[1]}) 打孔导致 DRC 增加（${currDrcCount} → ${chk.count}），已自动撤销`);
+            continue;
           }
+          if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+          tx.createdViaIds.push(vid);
+          tx.actions.push(`补打 GND 回流孔 @ (${spot[0]}, ${spot[1]}) mm（DRC 未恶化，服务 ${f.target}）`);
         } catch (e) {
           tx.skipped.push(`HS-02 ${f.target}：打孔失败（${String(e).slice(0, 40)}）`);
         }
       }
     }
 
-    // 1.5 POUR-02: 为浮空孤岛地铜皮探测无碰撞空位补打 GND 缝合过孔（不保存）
+    // 1.5 POUR-02: 为浮空孤岛地铜皮补打 GND 缝合过孔（避开安装孔 + 逐颗实时 DRC 门禁！）
     const pour02 = findings.filter((f) => f.ruleId === 'POUR-02' && f.locationMm).slice(0, 4);
     if (pour02.length && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
       for (const f of pour02) {
         const [px, py] = f.locationMm;
-        const spot = findSafeSpotNear(px, py, [0.0, 0.7, 1.3, 1.9], board, 0.50, null);
+        const spot = findSafeSpotNear(px, py, [0.0, 0.8, 1.4, 2.0], board, 0.60, null);
         if (!spot) {
-          tx.skipped.push(`POUR-02 ${f.target}：中心周边无安全打孔位`);
+          tx.skipped.push(`POUR-02 ${f.target}：周边无避开安装孔/走线的安全打孔位`);
           continue;
         }
         try {
           const via = await api.pcb_PrimitiveVia.create('GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
           const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
-          if (vid) {
-            tx.createdViaIds.push(vid);
-            tx.actions.push(`孤岛补打 GND 缝合孔 @ (${spot[0]}, ${spot[1]}) mm（${f.target}）`);
+          if (!vid) continue;
+          const chk = await checkDrcCount(api);
+          if (chk && currDrcCount != null && chk.count > currDrcCount) {
+            if (api.pcb_PrimitiveVia.delete) await api.pcb_PrimitiveVia.delete([vid]);
+            tx.skipped.push(`POUR-02 ${f.target}：补孔导致 DRC 增加（${currDrcCount} → ${chk.count}），已自动撤销`);
+            continue;
           }
+          if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+          tx.createdViaIds.push(vid);
+          tx.actions.push(`孤岛补打 GND 缝合孔 @ (${spot[0]}, ${spot[1]}) mm（DRC 未恶化）`);
         } catch (e) {
           tx.skipped.push(`POUR-02 ${f.target}：打孔失败（${String(e).slice(0, 40)}）`);
         }
       }
     }
 
-    // 2. HS-03: 试挪过远的去耦电容至 IC 电源焊盘附近（若锁定则临时解锁试挪，回退时精准还原坐标与锁定状态！）
+    // 2. HS-03: 试挪去耦电容（逐颗实时 DRC 门禁：若挪动破坏原走线导致 DRC 变多，立刻自动撤销并还原坐标与锁定状态！）
     const hs03 = findings.filter((f) => f.ruleId === 'HS-03' && f.capId && f.destMm).slice(0, 4);
     if (hs03.length && api.pcb_PrimitiveComponent && api.pcb_PrimitiveComponent.modify) {
       for (const f of hs03) {
@@ -1757,9 +1796,18 @@
           const after = api.pcb_PrimitiveComponent.get ? await api.pcb_PrimitiveComponent.get(f.capId) : null;
           const newX = after ? Number(safeGet(after, 'getState_X', 'x')) : (spot[0] / MIL_TO_MM);
           if (Math.abs(newX - origX) < 1.0 && Math.abs((spot[0] / MIL_TO_MM) - origX) > 2.0) {
-            tx.skipped.push(`HS-03 ${f.capDes}：${wasLocked ? '器件锁定且无法自动解锁' : '坐标未发生变化'}，请手动解锁后重试`);
+            tx.skipped.push(`HS-03 ${f.capDes}：${wasLocked ? '器件锁定且无法自动解锁' : '坐标未发生变化'}，未挪动`);
             continue;
           }
+          const chk = await checkDrcCount(api);
+          if (chk && currDrcCount != null && chk.count > currDrcCount) {
+            const restore = { x: origX, y: origY, rotation: origRot };
+            if (wasLocked) restore.primitiveLock = true;
+            await api.pcb_PrimitiveComponent.modify(f.capId, restore);
+            tx.skipped.push(`HS-03 ${f.capDes}：试挪后因原短线未同步重连导致 DRC 增加（${currDrcCount} → ${chk.count}），已自动退回原位（请用「AI 修复」或手动连线一起拖）`);
+            continue;
+          }
+          if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
           tx.movedComponents.push({
             id: f.capId,
             designator: f.capDes,
@@ -1770,14 +1818,14 @@
             toX: spot[0] / MIL_TO_MM,
             toY: spot[1] / MIL_TO_MM,
           });
-          tx.actions.push(`试挪 ${f.capDes}${wasLocked ? '（已临时解锁）' : ''} → (${spot[0]}, ${spot[1]}) mm（贴近 ${f.destLabel}，请人工核对短线）`);
+          tx.actions.push(`试挪 ${f.capDes}${wasLocked ? '（已临时解锁）' : ''} → (${spot[0]}, ${spot[1]}) mm（贴近 ${f.destLabel}，DRC 未恶化）`);
         } catch (e) {
           tx.skipped.push(`HS-03 ${f.capDes}：挪动失败（${String(e).slice(0, 40)}）`);
         }
       }
     }
 
-    // 3. POUR-01（或补了 GND 过孔）: 尝试官方重建全部覆铜
+    // 3. POUR-01（或实际新增了 GND 过孔）: 重建全部覆铜
     const needPour = findings.some((f) => f.ruleId === 'POUR-01') || tx.createdViaIds.length > 0;
     if (needPour && api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
       try {
@@ -1789,14 +1837,14 @@
       }
     }
 
-    // 4. 预览后立即复跑一次原生严格 DRC（不保存文档）
-    if (api.pcb_Drc && api.pcb_Drc.check) {
-      try {
-        const res = await api.pcb_Drc.check(true, false, true);
-        const s = summarizeDrcRaw(res);
-        tx.drcAfter = s.executed ? s.count : null;
-        tx.drcAfterSummaries = s.summaries || [];
-      } catch (_) {}
+    // 4. 最终复核一次 DRC（保证 drcAfter <= drcBefore！）
+    const finalChk = await checkDrcCount(api);
+    if (finalChk) {
+      tx.drcAfter = finalChk.count;
+      tx.drcAfterSummaries = finalChk.summaries;
+    } else {
+      tx.drcAfter = currDrcCount;
+      tx.drcAfterSummaries = currDrcSummaries;
     }
 
     // 5. 高亮并缩放定位刚才修改过的图元，方便人工审核

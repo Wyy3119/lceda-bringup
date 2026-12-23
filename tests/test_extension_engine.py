@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.11.1.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.11.2.eext"
 
 
 def _find_node() -> str | None:
@@ -302,6 +302,17 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(state.vias.size, 0, 'all temp vias must be gone after rollback');
   assert.strictEqual(state.comps.get('c1').x, origX, 'C1 must return to exact original coordinate');
   assert.strictEqual(state.comps.get('c1').locked, true, 'C1 must be re-locked on rollback');
+  // 8. v0.11.2 per-step DRC guard MUST auto-undo any fix that worsens DRC (e.g. moving C1 causes 1 -> 11)
+  const worseningEda = Object.assign({}, mockEda, {
+    pcb_Drc: {
+      check: async () => (state.comps.get('c1').x !== origX ? [{ name: 'Clearance Error', count: 10 }] : true),
+    },
+  });
+  const txGuard = await M.applyPreviewFixes(M.buildAuditResult(origBoard), origBoard, worseningEda);
+  assert.strictEqual(txGuard.movedComponents.length, 0, 'move worsening DRC must be auto-reverted');
+  assert.strictEqual(state.comps.get('c1').x, origX, 'C1 must stay at original position when DRC worsens');
+  assert.strictEqual(state.comps.get('c1').locked, true, 'C1 lock must stay restored after auto-revert');
+  assert.ok(txGuard.skipped.some(s => s.includes('DRC')), 'skipped note must explain auto-revert');
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
   console.log('NODE_ENGINE_OK score=' + bad.score + ' tx_vias=' + tx.createdViaIds.length + ' tx_moves=' + tx.movedComponents.length);
