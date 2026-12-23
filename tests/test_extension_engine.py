@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.14.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.15.0.eext"
 
 
 def _find_node() -> str | None:
@@ -508,6 +508,61 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(txWiden.createdViaIds.length, 1, 'POUR-02 must place a GND via inside the L-shaped island');
   await M.rollbackPreviewFixes(txWiden, widenEda);
   assert.ok(Math.abs(lineWState.get('pwr_seg1') * M.MIL_TO_MM - 0.20) < 0.01, 'rollback must restore original 0.20 mm trace width');
+
+  // 13. v0.15.0: IF-01 U-bump serpentine length matching + rollback, HS-03 one-click 100nF cap creation + delete rollback
+  const diffLines = new Map([
+    ['dp1', { net: 'USB_DP', layer: 1, x1: 5 / M.MIL_TO_MM, y1: 10 / M.MIL_TO_MM, x2: 15 / M.MIL_TO_MM, y2: 10 / M.MIL_TO_MM, w: 0.2 / M.MIL_TO_MM }],
+    ['dn1', { net: 'USB_DN', layer: 1, x1: 5 / M.MIL_TO_MM, y1: 14 / M.MIL_TO_MM, x2: 19 / M.MIL_TO_MM, y2: 14 / M.MIL_TO_MM, w: 0.2 / M.MIL_TO_MM }],
+  ]);
+  let dlSeq = 0;
+  const diffEda = Object.assign({}, mockEda, {
+    pcb_PrimitiveLine: {
+      create: async (net, layer, x1, y1, x2, y2, w) => { const id = 's_' + (++dlSeq); diffLines.set(id, { net, layer, x1, y1, x2, y2, w }); return { getState_PrimitiveId: () => id }; },
+      delete: async (ids) => { for (const id of ids) diffLines.delete(id); return true; },
+    },
+  });
+  const diffBoard = {
+    name: 'usb_skew_test', components: [], pads: [],
+    traces: [
+      { id: 'dp1', net: 'USB_DP', layer: 1, x1: 5, y1: 10, x2: 15, y2: 10, w: 0.20 },
+      { id: 'dn1', net: 'USB_DN', layer: 1, x1: 5, y1: 14, x2: 19, y2: 14, w: 0.20 },
+    ],
+    vias: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 30, 30], stackupOrder: [1, 2],
+    drc: { executed: true, count: 0, summaries: [] },
+  };
+  const txDiff = await M.applyPreviewFixes(M.buildAuditResult(diffBoard), diffBoard, diffEda);
+  assert.strictEqual(txDiff.deletedLines.length, 1, 'IF-01 serpentine must split shorter USB_DP segment');
+  assert.ok(txDiff.createdLineIds.length >= 5, 'U-bump must create 5 segments');
+  assert.ok(txDiff.actions.some(a => a.includes('蛇形等长')));
+  await M.rollbackPreviewFixes(txDiff, diffEda);
+  assert.strictEqual(diffLines.size, 2, 'rollback must restore exact 2 original diff lines');
+
+  const addedComps = new Map();
+  const capEda = Object.assign({}, mockEda, {
+    pcb_PrimitiveComponent: Object.assign({}, mockEda.pcb_PrimitiveComponent, {
+      getAll: async () => [{ getState_Designator: () => 'C1', getState_Name: () => '100nF', getState_Component: () => ({ libraryUuid: 'lib1', uuid: { uuid: 'dev1', name: '100nF' } }) }],
+      create: async (ref, layer, x, y, rot) => {
+        assert.strictEqual(typeof ref.uuid, 'string', 'cloned component uuid must be unwrapped string');
+        const id = 'nc_1'; addedComps.set(id, { ref, layer, x, y, rot });
+        return { getState_PrimitiveId: () => id, getState_Designator: () => 'C99' };
+      },
+      delete: async (ids) => { for (const id of ids) addedComps.delete(id); return true; },
+      getAllPinsByPrimitiveId: async () => [
+        { getState_PrimitiveId: () => 'np1', getState_X: () => 58 / M.MIL_TO_MM, getState_Y: () => 24 / M.MIL_TO_MM },
+        { getState_PrimitiveId: () => 'np2', getState_X: () => 59 / M.MIL_TO_MM, getState_Y: () => 24 / M.MIL_TO_MM },
+      ],
+    }),
+    pcb_PrimitivePad: { modify: async () => true },
+    pcb_PrimitiveLine: { create: async () => ({ getState_PrimitiveId: () => 'cl_1' }), delete: async () => true },
+    pcb_Drc: { check: async () => [{ name: 'Netlist Error', count: 1 }] },
+  });
+  const shFind15 = M.buildAuditResult(sharedBoard).findings.find(f => f.ruleId === 'HS-03');
+  const txCap = await M.placeDecouplingCapPreview(shFind15, sharedBoard, capEda);
+  assert.strictEqual(txCap.createdCompIds.length, 1, 'placeDecouplingCapPreview must place real 100nF cap');
+  assert.strictEqual(addedComps.size, 1);
+  const rbCap = await M.rollbackPreviewFixes(txCap, capEda);
+  assert.strictEqual(rbCap.deletedComps, 1, 'rollback must delete placed 100nF cap');
+  assert.strictEqual(addedComps.size, 0);
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

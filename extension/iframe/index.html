@@ -263,6 +263,9 @@
 
     const cardsHtml = items.length ? items.map((f, idx) => {
       const loc = f.locationMm ? `📍 点击缩放画布定位 (${f.locationMm[0]}, ${f.locationMm[1]}) mm` : '📍 点击高亮相关网络';
+      const addCapBtn = (f.ruleId === 'HS-03' && f.destMm && f.nets && f.nets[0])
+        ? `<button class="add-cap-btn" data-idx="${idx}" style="margin-left:8px;border-color:#059669;color:#059669;background:#ECFDF5" title="在目标电源脚旁克隆/放置一颗 100 nF 瓷片电容并自动连线打地孔（不自动保存，可一键回退；需同步在原理图补画以消除网表差异）">➕ 补 100nF</button>`
+        : '';
       return `<div class="card ${esc(f.severity)}" data-idx="${idx}">
         <div class="card-hd">
           <span class="badge ${esc(f.severity)}">${esc(f.severity)}</span>
@@ -271,7 +274,7 @@
         </div>
         <div class="row"><b>焊出来会怎样：</b>${esc(f.impact)}</div>
         <div class="row"><b>怎么改：</b>${esc(f.fix)}</div>
-        <div class="loc">${esc(loc)}</div>
+        <div class="loc" style="display:flex;align-items:center;justify-content:space-between;gap:6px"><span>${esc(loc)}</span>${addCapBtn}</div>
       </div>`;
     }).join('') : `<div class="empty">✅ 当前筛选下没有问题！${activeFilter === 'ALL' ? '（未发现明显结构坑，仍建议首电限流点测）' : ''}</div>`;
 
@@ -285,7 +288,7 @@
       const attHtml = (pendingTx.attempts && pendingTx.attempts.length)
         ? `<details style="margin:4px 0 6px;font-size:11px;color:#92400E"><summary style="cursor:pointer">查看已自动尝试并回退的 ${pendingTx.attempts.length} 次候选方案</summary><ul style="margin:4px 0 0 18px">${pendingTx.attempts.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></details>`
         : '';
-      const hasChanges = pendingTx.createdViaIds.length || (pendingTx.createdLineIds && pendingTx.createdLineIds.length) || (pendingTx.deletedLines && pendingTx.deletedLines.length) || (pendingTx.modifiedLines && pendingTx.modifiedLines.length) || (pendingTx.modifiedPours && pendingTx.modifiedPours.length) || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
+      const hasChanges = (pendingTx.createdCompIds && pendingTx.createdCompIds.length) || pendingTx.createdViaIds.length || (pendingTx.createdLineIds && pendingTx.createdLineIds.length) || (pendingTx.deletedLines && pendingTx.deletedLines.length) || (pendingTx.modifiedLines && pendingTx.modifiedLines.length) || (pendingTx.modifiedPours && pendingTx.modifiedPours.length) || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
       reviewHtml = `
         <div class="review-bar">
           <div class="rb-hd">🛠️ 协调试修预览中（尚未保存）${esc(drcTxt)}</div>
@@ -340,6 +343,30 @@
       el.addEventListener('click', () => {
         activeFilter = el.getAttribute('data-filter');
         render();
+      });
+    });
+
+    app.querySelectorAll('.add-cap-btn').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        if (pendingTx) { app.scrollTop = 0; return; }
+        const f = items[Number(btn.getAttribute('data-idx'))];
+        if (!f || !lastBoard) return;
+        app.innerHTML = `<div class="status">正在 ${esc(f.destLabel || '目标电源脚')} 旁自动补放 100 nF 去耦电容 + 连线打地孔并复跑 DRC…</div>`;
+        try {
+          pendingTx = await M.placeDecouplingCapPreview(f, lastBoard);
+          const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
+          if (api) {
+            lastBoard = await M.extractBoardFromEda(api, false);
+            if (pendingTx.drcAfter != null) {
+              lastBoard.drc = { executed: true, count: pendingTx.drcAfter, summaries: pendingTx.drcAfterSummaries || [], error: null };
+            }
+            lastResult = M.buildAuditResult(lastBoard);
+          }
+          render();
+        } catch (err) {
+          app.innerHTML = `<div class="status" style="color:#DC2626">补电容失败：${esc(err && err.message ? err.message : String(err))}</div>`;
+        }
       });
     });
 
