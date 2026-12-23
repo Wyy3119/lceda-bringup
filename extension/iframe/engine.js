@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.18.0';
+  const VERSION = '0.19.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -1268,6 +1268,71 @@
       });
     }
 
+    // 16. DFM-02: 同网过孔压贴片焊盘 / 过孔紧贴重叠（原生同网 DRC 不报错，但焊板易漏锡立碑，只读 Info 不扣分）
+    const viaOnPadHits = [];
+    const seenVop = new Set();
+    for (const v of vias) {
+      const vr = (v.d || 0.55) * 0.5;
+      for (const p of pads) {
+        if (p.hole && p.hole > 0) continue; // 忽略插件通孔
+        if (p.layer === 12) continue;
+        const des = p.designator || p.des || '';
+        const padR = Math.max(p.w || 0.5, p.h || 0.5) * 0.5;
+        const d = dist(v.x, v.y, p.x, p.y);
+        if (d < vr + padR + 0.02) {
+          const key = `${des}.${p.padNum || ''}|${round2(v.x)}:${round2(v.y)}`;
+          if (!seenVop.has(key)) {
+            seenVop.add(key);
+            viaOnPadHits.push({ des, padNum: p.padNum || '', net: p.net || v.net, x: round2(v.x), y: round2(v.y), pid: v.id || p.id, gap: round2(d - vr - padR) });
+          }
+          break;
+        }
+      }
+      if (viaOnPadHits.length >= 6) break;
+    }
+    const stackedViaHits = [];
+    for (let i = 0; i < vias.length && stackedViaHits.length < 4; i++) {
+      const a = vias[i], ar = (a.d || 0.55) * 0.5;
+      for (let j = i + 1; j < vias.length; j++) {
+        const b = vias[j], br = (b.d || 0.55) * 0.5;
+        const d = dist(a.x, a.y, b.x, b.y);
+        if (d < ar + br + 0.02) {
+          stackedViaHits.push({ net: a.net || b.net, x: round2(a.x), y: round2(a.y), pid: a.id || b.id, gap: round2(d - ar - br) });
+          break;
+        }
+      }
+    }
+    if (viaOnPadHits.length) {
+      const h0 = viaOnPadHits[0];
+      pushFinding({
+        ruleId: 'DFM-02',
+        severity: 'INFO',
+        category: 'dfm',
+        title: `检出 ${viaOnPadHits.length} 处过孔压/贴贴片焊盘（同网 DRC 易漏报）`,
+        target: `${h0.des}.${h0.padNum} (${h0.net || '无网'}) @ (${h0.x}, ${h0.y}) mm`,
+        nets: h0.net ? [h0.net] : [],
+        targetPids: h0.pid ? [h0.pid] : [],
+        locationMm: [h0.x, h0.y],
+        impact: '非塞孔工艺下过孔紧贴或压入 SMD 焊盘，回流焊时锡膏容易顺孔流失造成虚焊、少锡或立碑。',
+        fix: `将过孔外移并保留 ≥ 0.25 mm 绿油阻焊桥（优先处理 ${viaOnPadHits.slice(0, 3).map((x) => `${x.des}.${x.padNum}`).join('、')}）。`,
+      });
+    }
+    if (stackedViaHits.length) {
+      const s0 = stackedViaHits[0];
+      pushFinding({
+        ruleId: 'DFM-02',
+        severity: 'INFO',
+        category: 'dfm',
+        title: `检出 ${stackedViaHits.length} 处过孔铜环紧贴/重叠`,
+        target: `${s0.net || '过孔'} @ (${s0.x}, ${s0.y}) mm`,
+        nets: s0.net ? [s0.net] : [],
+        targetPids: s0.pid ? [s0.pid] : [],
+        locationMm: [s0.x, s0.y],
+        impact: '同网过孔扎堆或铜环重叠可能引起孔壁破孔/阻焊剥落，建议拉开中心距。',
+        fix: `建议把 (${s0.x}, ${s0.y}) mm 附近的相邻过孔拉开至边缘间距 ≥ 0.25 mm。`,
+      });
+    }
+
     // Score calculation (honest, clear, non-collapsed)
     const p0Count = findings.filter((f) => f.severity === 'P0').length;
     const p1List = findings.filter((f) => f.severity === 'P1');
@@ -1998,6 +2063,47 @@
     return out;
   }
 
+  function isViaSpotDfmClean(vx, vy, board, extraVias, minPadGapMm, minViaGapMm, viaOuterDiaMm) {
+    const vr = (viaOuterDiaMm || 0.55) * 0.5;
+    const padGap = minPadGapMm == null ? 0.25 : minPadGapMm;
+    const viaGap = minViaGapMm == null ? 0.30 : minViaGapMm;
+    const bb = board && board.outlineBbox;
+    if (bb) {
+      if (vx < bb[0] + 0.8 || vx > bb[2] - 0.8 || vy < bb[1] + 0.8 || vy > bb[3] - 0.8) return false;
+    }
+    for (const p of ((board && board.pads) || [])) {
+      const pr = Math.hypot(p.w || 0.6, p.h || 0.6) * 0.5;
+      const hr = (p.hole || 0) * 0.5;
+      if (dist(vx, vy, p.x, p.y) < vr + Math.max(pr, hr) + padGap) return false;
+    }
+    const allVias = ((board && board.vias) || []).concat(extraVias || []);
+    for (const v of allVias) {
+      if (dist(vx, vy, v.x, v.y) < vr + (v.d || 0.55) * 0.5 + viaGap) return false;
+    }
+    return true;
+  }
+
+  function findNearbyBlockers(cx, cy, radiusMm, board) {
+    const netHits = new Map();
+    const compHits = new Set();
+    for (const t of ((board && board.traces) || [])) {
+      if (!t.net) continue;
+      if (pointToSegDist(cx, cy, t) <= radiusMm) {
+        const k = `L${t.layer}:${t.net}`;
+        netHits.set(k, (netHits.get(k) || 0) + 1);
+      }
+    }
+    for (const c of ((board && board.components) || [])) {
+      if (c.designator && dist(cx, cy, c.x, c.y) <= radiusMm + 1.0) compHits.add(c.designator);
+    }
+    const topNets = Array.from(netHits.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => k);
+    const topComps = Array.from(compHits).slice(0, 4);
+    const parts = [];
+    if (topNets.length) parts.push(`走线 ${topNets.join('、')}`);
+    if (topComps.length) parts.push(`器件 ${topComps.join('、')}`);
+    return parts.join('；');
+  }
+
   function findSafeSpotNear(tx, ty, radiiMm, board, minClearMm, excludeDes) {
     const list = findSafeSpotsNear(tx, ty, radiiMm, board, minClearMm, excludeDes, 1);
     return list.length ? list[0] : null;
@@ -2389,6 +2495,24 @@
                 ? (await api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(f.capId))
                 : safeGet(await api.pcb_PrimitiveComponent.get(f.capId), 'getState_Pads', 'pads')) || [];
               if (api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.create && movedPins.length) {
+                const movedPadEntries = movedPins.map((mp) => {
+                  const [mw, mh] = parsePadSizeMm(safeGet(mp, 'getState_Pad', 'pad'));
+                  return {
+                    id: primIdOf(mp),
+                    designator: f.capDes,
+                    net: String(safeGet(mp, 'getState_Net', 'net') || '').trim(),
+                    x: (Number(safeGet(mp, 'getState_X', 'x')) || 0) * MIL_TO_MM,
+                    y: (Number(safeGet(mp, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
+                    w: Math.max(mw || 0.65, 0.55),
+                    h: Math.max(mh || 0.75, 0.55),
+                    layer: candLayer === 2 ? 2 : 1,
+                    hole: 0,
+                  };
+                });
+                const boardWithMoved = Object.assign({}, board, {
+                  pads: (board.pads || []).filter((p) => (p.designator || p.des) !== f.capDes).concat(movedPadEntries),
+                });
+                const movedPlacedVias = [];
                 for (const pin of movedPins) {
                   const pNet = String(safeGet(pin, 'getState_Net', 'net') || '').trim();
                   const px = (Number(safeGet(pin, 'getState_X', 'x')) || 0) * MIL_TO_MM;
@@ -2396,9 +2520,14 @@
                   const pLayer = candLayer === 2 ? 2 : 1;
                   if (pNet === pwrNet && Number.isFinite(px) && Number.isFinite(py)) {
                     if (pLayer !== targetDestLayer && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                      const viaSpots = findSafeSpotsNear(px, py, [0.8, 1.2, 1.6], board, 0.50, f.capDes, 1, pLayer);
-                      const vpt = viaSpots[0] || [px + ((dx - px) / (Math.hypot(dx - px, dy - py) || 1)) * 0.7, py + ((dy - py) / (Math.hypot(dx - px, dy - py) || 1)) * 0.7];
-                      const p1Segs = buildCapRouteOptions(px, py, vpt[0], vpt[1], pLayer, pwrNet, board, f.capDes) || [[px, py, vpt[0], vpt[1]]];
+                      const viaSpots = findSafeSpotsNear(px, py, [1.1, 1.45, 1.85], boardWithMoved, 0.55, null, 10, pLayer)
+                        .filter((pt) => isViaSpotDfmClean(pt[0], pt[1], boardWithMoved, movedPlacedVias, 0.25, 0.30, 0.60));
+                      const vpt = viaSpots.find((pt) =>
+                        buildCapRouteOptions(px, py, pt[0], pt[1], pLayer, pwrNet, boardWithMoved, f.capDes) &&
+                        buildCapRouteOptions(pt[0], pt[1], dx, dy, targetDestLayer, pwrNet, boardWithMoved, f.capDes)
+                      );
+                      if (!vpt) throw new Error('NO_CLEAN_PWR_VIA');
+                      const p1Segs = buildCapRouteOptions(px, py, vpt[0], vpt[1], pLayer, pwrNet, boardWithMoved, f.capDes);
                       for (const [ax, ay, bx, by] of p1Segs) {
                         const pl1 = await api.pcb_PrimitiveLine.create(pwrNet, pLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM);
                         const pl1Id = primIdOf(pl1);
@@ -2407,14 +2536,16 @@
                       const pv = await api.pcb_PrimitiveVia.create(pwrNet, vpt[0] / MIL_TO_MM, vpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
                       const pvid = primIdOf(pv);
                       if (pvid) grp.createdViaIds.push(pvid);
-                      const p2Segs = buildCapRouteOptions(vpt[0], vpt[1], dx, dy, targetDestLayer, pwrNet, board, f.capDes) || [[vpt[0], vpt[1], dx, dy]];
+                      movedPlacedVias.push({ x: vpt[0], y: vpt[1], d: 0.60 });
+                      const p2Segs = buildCapRouteOptions(vpt[0], vpt[1], dx, dy, targetDestLayer, pwrNet, boardWithMoved, f.capDes);
                       for (const [ax, ay, bx, by] of p2Segs) {
                         const pl2 = await api.pcb_PrimitiveLine.create(pwrNet, targetDestLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM);
                         const pl2Id = primIdOf(pl2);
                         if (pl2Id) grp.createdLineIds.push(pl2Id);
                       }
                     } else {
-                      const pSegs = buildCapRouteOptions(px, py, dx, dy, pLayer, pwrNet, board, f.capDes) || [[px, py, dx, dy]];
+                      const pSegs = buildCapRouteOptions(px, py, dx, dy, pLayer, pwrNet, boardWithMoved, f.capDes);
+                      if (!pSegs) throw new Error('NO_CLEAN_PWR_ROUTE');
                       for (const [ax, ay, bx, by] of pSegs) {
                         const nl = await api.pcb_PrimitiveLine.create(pwrNet, pLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM);
                         const nlid = primIdOf(nl);
@@ -2422,14 +2553,20 @@
                       }
                     }
                   } else if (isGndNet(pNet) && Number.isFinite(px) && Number.isFinite(py) && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                    const gSpots = findSafeSpotsNear(px, py, [0.9, 1.3, 1.7], board, 0.50, f.capDes, 1, pLayer);
-                    const gpt = gSpots[0] || [px + ((px - dx) / (Math.hypot(px - dx, py - dy) || 1)) * 0.9, py + ((py - dy) / (Math.hypot(px - dx, py - dy) || 1)) * 0.9];
-                    const gl = await api.pcb_PrimitiveLine.create(pNet, pLayer, px / MIL_TO_MM, py / MIL_TO_MM, gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM);
-                    const glid = primIdOf(gl);
-                    if (glid) grp.createdLineIds.push(glid);
+                    const gSpots = findSafeSpotsNear(px, py, [1.1, 1.45, 1.85], boardWithMoved, 0.55, null, 10, pLayer)
+                      .filter((pt) => isViaSpotDfmClean(pt[0], pt[1], boardWithMoved, movedPlacedVias, 0.25, 0.30, 0.60));
+                    const gpt = gSpots.find((pt) => buildCapRouteOptions(px, py, pt[0], pt[1], pLayer, pNet, boardWithMoved, f.capDes));
+                    if (!gpt) throw new Error('NO_CLEAN_GND_VIA');
+                    const gSegs = buildCapRouteOptions(px, py, gpt[0], gpt[1], pLayer, pNet, boardWithMoved, f.capDes);
+                    for (const [ax, ay, bx, by] of gSegs) {
+                      const gl = await api.pcb_PrimitiveLine.create(pNet, pLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM);
+                      const glid = primIdOf(gl);
+                      if (glid) grp.createdLineIds.push(glid);
+                    }
                     const gv = await api.pcb_PrimitiveVia.create(pNet, gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
                     const gvid = primIdOf(gv);
                     if (gvid) grp.createdViaIds.push(gvid);
+                    movedPlacedVias.push({ x: gpt[0], y: gpt[1], d: 0.60 });
                   }
                 }
               }
@@ -2464,7 +2601,8 @@
           if (api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
             try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
           }
-          tx.skipped.push(`HS-03 ${f.capDes}：预检跳过 ${skippedPre} 处、实测回退 ${tries} 组方案均未过 DRC，已完整还原；建议用「AI 修复」或手动就近重摆`);
+          const blks = findNearbyBlockers(dx, dy, 3.8, board);
+          tx.skipped.push(`HS-03 ${f.capDes}：预检跳过 ${skippedPre} 处、实测回退 ${tries} 组均未过 DRC/DFM，无干净空位不强行硬塞${blks ? `（周边阻挡：${blks}）` : ''}；请挪线腾位或用「AI 修复」`);
         }
       }
     }
@@ -2686,25 +2824,31 @@
     }
 
     const candidateLayers = destLayer === 1 ? [1, 2] : [2, 1];
+    // 统计插件通孔焊盘（防止在背面 L2 盲目把贴片电容塞进插件焊脚区/蜂鸣器底下）
+    const thtPads = (board.pads || []).filter((p) => p.layer === 12 || (p.hole && p.hole > 0));
+    const isUnderThtCluster = (sx, sy) => thtPads.some((tp) => dist(sx, sy, tp.x, tp.y) < Math.max(2.6, (tp.hole || 1.0) * 1.6));
     let solved = false;
     stageLoop:
     for (const st of stages) {
       for (const candLayer of candidateLayers) {
-        const rawSpots = findSafeSpotsNear(dx, dy, st.radii, board, st.clearMm, null, 12, candLayer);
-        // 优先尝试 JS 预检净空位；若预检全空，放行最近 3 个空位交由真实原生 DRC 判决（防纯 JS 近似过度拦截）
+        const rawSpots = findSafeSpotsNear(dx, dy, st.radii, board, st.clearMm, null, 18, candLayer);
+        // 严格只保留「走线净空 + 过孔不压焊盘不扎堆 + 异层不贴插件脚」的真正干净空位（绝不降级到 rawSpots 硬塞！）
         const cleanSpots = [];
         for (const spot of rawSpots) {
+          if (candLayer !== destLayer && isUnderThtCluster(spot[0], spot[1])) continue;
           if (!(board.traces || []).length) { cleanSpots.push(spot); continue; }
           if (candLayer === destLayer && buildCapRouteOptions(spot[0], spot[1], dx, dy, candLayer, pwrNet, board, null)) {
             cleanSpots.push(spot);
           } else if (candLayer !== destLayer) {
-            const vSpots = findSafeSpotsNear(spot[0], spot[1], [0.8, 1.2, 1.6], board, 0.42, null, 2, candLayer);
-            if (vSpots.some((vpt) => buildCapRouteOptions(spot[0], spot[1], vpt[0], vpt[1], candLayer, pwrNet, board, null) && buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, board, null))) {
+            const vCands = findSafeSpotsNear(spot[0], spot[1], [0.95, 1.35, 1.75], board, 0.55, null, 6, candLayer)
+              .filter((vpt) => isViaSpotDfmClean(vpt[0], vpt[1], board, [], 0.25, 0.30, 0.55));
+            if (vCands.some((vpt) => buildCapRouteOptions(spot[0], spot[1], vpt[0], vpt[1], candLayer, pwrNet, board, null) && buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, board, null))) {
               cleanSpots.push(spot);
             }
           }
         }
-        // 优先把空位按「远离周围器件中心（尤其是插件/蜂鸣器/LED）+ 离目标电源脚近」打分排序，减少视觉拥挤和背面碰撞
+        if (!cleanSpots.length) continue;
+        // 优先把空位按「远离周围器件中心 + 离目标电源脚近」打分排序
         const scoreSpot = (s) => {
           let minCompD = 99;
           for (const c of (board.components || [])) {
@@ -2713,8 +2857,7 @@
           }
           return Math.min(minCompD, 4.5) * 2.0 - dist(s[0], s[1], dx, dy) * 0.45;
         };
-        const ordered = (cleanSpots.length ? cleanSpots : rawSpots).slice().sort((a, b) => scoreSpot(b) - scoreSpot(a));
-        const testSpots = ordered.slice(0, 4);
+        const testSpots = cleanSpots.slice().sort((a, b) => scoreSpot(b) - scoreSpot(a)).slice(0, 4);
         for (const spot of testSpots) {
           const angDeg = Math.round(((Math.atan2(dy - spot[1], dx - spot[0]) * 180) / Math.PI + 360) % 360 / 90) * 90 % 360;
           const grp = { createdCompIds: [], createdViaIds: [], createdLineIds: [], deletedLines: [], movedComponents: [], modifiedPours: [], modifiedLines: [] };
@@ -2725,39 +2868,78 @@
             grp.createdCompIds.push(cid);
             const cDes = safeGet(nc, 'getState_Designator', 'designator') || 'C*';
             const pins = (api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId ? (await api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cid)) : []) || [];
-            if (pins.length >= 2) {
-              const pinInfo = pins.slice(0, 2).map((p) => ({
+            if (pins.length < 2) {
+              await rollbackGroup(api, grp);
+              tx.attempts.push(`补 ${st.label} @ (${spot[0]},${spot[1]}): 未读到双焊盘，已撤销`);
+              continue;
+            }
+            const pinInfo = pins.slice(0, 2).map((p) => {
+              const [pw, ph] = parsePadSizeMm(safeGet(p, 'getState_Pad', 'pad'));
+              return {
                 id: primIdOf(p),
                 x: (Number(safeGet(p, 'getState_X', 'x')) || 0) * MIL_TO_MM,
                 y: (Number(safeGet(p, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
-              }));
-              pinInfo.sort((a, b) => dist(a.x, a.y, dx, dy) - dist(b.x, b.y, dx, dy));
-              const pPwr = pinInfo[0], pGnd = pinInfo[1];
-              if (pPwr.id) await api.pcb_PrimitivePad.modify(pPwr.id, { net: pwrNet });
-              if (pGnd.id) await api.pcb_PrimitivePad.modify(pGnd.id, { net: 'GND' });
-              if (api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.create) {
-                if (candLayer !== destLayer && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                  const vSpots = findSafeSpotsNear(pPwr.x, pPwr.y, [0.8, 1.2, 1.6], board, 0.42, cDes, 1, candLayer);
-                  const vpt = vSpots[0] || [pPwr.x, pPwr.y];
-                  const s1 = buildCapRouteOptions(pPwr.x, pPwr.y, vpt[0], vpt[1], candLayer, pwrNet, board, cDes) || [[pPwr.x, pPwr.y, vpt[0], vpt[1]]];
+                w: Math.max(pw || 0.65, 0.55),
+                h: Math.max(ph || 0.75, 0.55),
+              };
+            });
+            pinInfo.sort((a, b) => dist(a.x, a.y, dx, dy) - dist(b.x, b.y, dx, dy));
+            const pPwr = pinInfo[0], pGnd = pinInfo[1];
+            if (pPwr.id) await api.pcb_PrimitivePad.modify(pPwr.id, { net: pwrNet });
+            if (pGnd.id) await api.pcb_PrimitivePad.modify(pGnd.id, { net: 'GND' });
+            // 把刚创建的新电容两颗真实焊盘放进障碍表！绝不允许后续过孔压贴新电容焊盘！
+            const boardWithCap = Object.assign({}, board, {
+              pads: (board.pads || []).concat([
+                { id: pPwr.id, designator: cDes, padNum: '1', net: pwrNet, x: pPwr.x, y: pPwr.y, w: pPwr.w, h: pPwr.h, layer: candLayer, hole: 0 },
+                { id: pGnd.id, designator: cDes, padNum: '2', net: 'GND', x: pGnd.x, y: pGnd.y, w: pGnd.w, h: pGnd.h, layer: candLayer, hole: 0 },
+              ]),
+            });
+            const placedVias = [];
+            let routeAbortReason = '';
+            if (api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.create) {
+              if (candLayer !== destLayer && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
+                const vSpots = findSafeSpotsNear(pPwr.x, pPwr.y, [1.1, 1.45, 1.85, 2.25], boardWithCap, 0.55, null, 12, candLayer)
+                  .filter((pt) => isViaSpotDfmClean(pt[0], pt[1], boardWithCap, placedVias, 0.25, 0.30, 0.55));
+                const vpt = vSpots.find((pt) =>
+                  buildCapRouteOptions(pPwr.x, pPwr.y, pt[0], pt[1], candLayer, pwrNet, boardWithCap, cDes) &&
+                  buildCapRouteOptions(pt[0], pt[1], dx, dy, destLayer, pwrNet, boardWithCap, cDes)
+                );
+                if (!vpt) {
+                  routeAbortReason = '电源过孔无法避开焊盘/旧过孔（拒不压盘）';
+                } else {
+                  const s1 = buildCapRouteOptions(pPwr.x, pPwr.y, vpt[0], vpt[1], candLayer, pwrNet, boardWithCap, cDes);
                   for (const [ax, ay, bx, by] of s1) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, candLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
                   const pv = await api.pcb_PrimitiveVia.create(pwrNet, vpt[0] / MIL_TO_MM, vpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
                   const pvid = primIdOf(pv); if (pvid) grp.createdViaIds.push(pvid);
-                  const s2 = buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, board, cDes) || [[vpt[0], vpt[1], dx, dy]];
+                  placedVias.push({ x: vpt[0], y: vpt[1], d: 0.55 });
+                  const s2 = buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, boardWithCap, cDes);
                   for (const [ax, ay, bx, by] of s2) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, destLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
-                } else {
-                  const segs = buildCapRouteOptions(pPwr.x, pPwr.y, dx, dy, candLayer, pwrNet, board, cDes) || [[pPwr.x, pPwr.y, dx, dy]];
+                }
+              } else {
+                const segs = buildCapRouteOptions(pPwr.x, pPwr.y, dx, dy, candLayer, pwrNet, boardWithCap, cDes);
+                if (!segs) routeAbortReason = '电源短线无法无冲突连通';
+                else {
                   for (const [ax, ay, bx, by] of segs) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, candLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
                 }
-                if (api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                  const gSpots = findSafeSpotsNear(pGnd.x, pGnd.y, [0.9, 1.3, 1.7], board, 0.42, cDes, 2, candLayer);
-                  const gpt = gSpots[0] || [pGnd.x + ((pGnd.x - dx) / (Math.hypot(pGnd.x - dx, pGnd.y - dy) || 1)) * 0.9, pGnd.y + ((pGnd.y - dy) / (Math.hypot(pGnd.x - dx, pGnd.y - dy) || 1)) * 0.9];
-                  const gSegs = buildCapRouteOptions(pGnd.x, pGnd.y, gpt[0], gpt[1], candLayer, 'GND', board, cDes) || [[pGnd.x, pGnd.y, gpt[0], gpt[1]]];
+              }
+              if (!routeAbortReason && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
+                const gSpots = findSafeSpotsNear(pGnd.x, pGnd.y, [1.1, 1.45, 1.85, 2.25], boardWithCap, 0.55, null, 12, candLayer)
+                  .filter((pt) => isViaSpotDfmClean(pt[0], pt[1], boardWithCap, placedVias, 0.25, 0.30, 0.55));
+                const gpt = gSpots.find((pt) => buildCapRouteOptions(pGnd.x, pGnd.y, pt[0], pt[1], candLayer, 'GND', boardWithCap, cDes));
+                if (!gpt) {
+                  routeAbortReason = 'GND 过孔无法避开焊盘/旧过孔（拒不压盘）';
+                } else {
+                  const gSegs = buildCapRouteOptions(pGnd.x, pGnd.y, gpt[0], gpt[1], candLayer, 'GND', boardWithCap, cDes);
                   for (const [ax, ay, bx, by] of gSegs) { const gl = await api.pcb_PrimitiveLine.create('GND', candLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const glid = primIdOf(gl); if (glid) grp.createdLineIds.push(glid); }
                   const gv = await api.pcb_PrimitiveVia.create('GND', gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
                   const gvid = primIdOf(gv); if (gvid) grp.createdViaIds.push(gvid);
                 }
               }
+            }
+            if (routeAbortReason) {
+              await rollbackGroup(api, grp);
+              tx.attempts.push(`补 ${st.label} [L${candLayer} (${spot[0]},${spot[1]})]: ${routeAbortReason}，已撤销`);
+              continue;
             }
             if (api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
               try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
@@ -2787,7 +2969,8 @@
       }
     }
     if (!solved) {
-      tx.skipped.push(`HS-03 ${finding.destLabel}：周边 L1/L2 未找到零几何冲突的补电容空位（已尝试 ${tx.attempts.length} 处）`);
+      const blks = findNearbyBlockers(dx, dy, 4.0, board);
+      tx.skipped.push(`HS-03 ${finding.destLabel}：周边 L1/L2 没有「不压焊盘、不扎堆过孔、不撞旧线」的干净空位，已拒绝硬塞（${blks ? `阻挡项：${blks}` : '请先手动挪开邻近走线'}）；如需改线腾位请点「AI 修复」或手动布局`);
     }
     if (tx.createdCompIds.length) {
       if (tx.previewLayer && api.pcb_Layer && api.pcb_Layer.selectLayer) {
@@ -3543,6 +3726,8 @@
     buildSerpentineBump,
     findSafeSpotsNear,
     findSafeSpotNear,
+    isViaSpotDfmClean,
+    findNearbyBlockers,
     applyPreviewFixes,
     placeDecouplingCapPreview,
     rollbackPreviewFixes,

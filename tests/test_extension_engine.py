@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.18.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.19.0.eext"
 
 
 def _find_node() -> str | None:
@@ -812,6 +812,66 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
     dmt_EditorControl: { zoomToRegion: async () => true },
   });
   assert.strictEqual(selectedLayer, 2, 'focusFindingOnCanvas must switch active layer for POUR-02');
+
+  // 18. v0.19.0: zero via-in-pad / stacked-via DFM guard, refuse congested cap insertion with blocker hints, DFM-02 same-net audit
+  const capBoard = {
+    outlineBbox: [0, 0, 30, 30],
+    pads: [
+      { id: 'cp1', designator: 'C18', padNum: '1', net: '+5V', x: 10, y: 10, w: 0.8, h: 0.9, layer: 2, hole: 0 },
+      { id: 'cp2', designator: 'C18', padNum: '2', net: 'GND', x: 10, y: 11.5, w: 0.8, h: 0.9, layer: 2, hole: 0 },
+    ],
+    vias: [{ id: 'ev1', net: '+5V', x: 9.2, y: 10, d: 0.55 }],
+    traces: [
+      { id: 'bt1', net: 'IN4', layer: 1, x1: 8, y1: 10, x2: 12, y2: 10, w: 0.2 },
+    ],
+    components: [{ id: 'bz', designator: 'BZ1', x: 10, y: 13 }],
+  };
+  assert.strictEqual(M.isViaSpotDfmClean(10.4, 10, capBoard, [], 0.25, 0.30, 0.55), false, 'via overlapping C18 pad must be blocked');
+  assert.strictEqual(M.isViaSpotDfmClean(9.6, 10, capBoard, [], 0.25, 0.30, 0.55), false, 'via stacking/kissing existing +5V via must be blocked');
+  assert.strictEqual(M.isViaSpotDfmClean(15, 15, capBoard, [], 0.25, 0.30, 0.55), true, 'clear open via spot must pass');
+  const blks = M.findNearbyBlockers(10, 10, 3.0, capBoard);
+  assert.ok(blks.includes('L1:IN4') && blks.includes('BZ1'), 'must report exact blocking net and component, got: ' + blks);
+  // Refuse hard-inserting cap when route is completely jammed by obstacles
+  const jammedRes = await M.placeDecouplingCapPreview(
+    { destMm: [10, 10], destLayer: 1, nets: ['+5V'], destLabel: 'U3.9' },
+    {
+      outlineBbox: [0, 0, 20, 20],
+      pads: [{ id: 'u3p', designator: 'U3', padNum: '9', net: '+5V', x: 10, y: 10, w: 0.8, h: 0.8, layer: 1, hole: 0 }],
+      vias: [],
+      traces: [
+        { id: 't1', net: 'SIG_A', layer: 1, x1: 0, y1: 11.2, x2: 20, y2: 11.2, w: 0.3 },
+        { id: 't2', net: 'SIG_B', layer: 1, x1: 0, y1: 8.8, x2: 20, y2: 8.8, w: 0.3 },
+        { id: 't3', net: 'SIG_C', layer: 1, x1: 8.8, y1: 0, x2: 8.8, y2: 20, w: 0.3 },
+        { id: 't4', net: 'SIG_D', layer: 1, x1: 11.2, y1: 0, x2: 11.2, y2: 20, w: 0.3 },
+        { id: 't5', net: 'SIG_E', layer: 2, x1: 0, y1: 11.2, x2: 20, y2: 11.2, w: 0.3 },
+        { id: 't6', net: 'SIG_F', layer: 2, x1: 0, y1: 8.8, x2: 20, y2: 8.8, w: 0.3 },
+        { id: 't7', net: 'SIG_G', layer: 2, x1: 8.8, y1: 0, x2: 8.8, y2: 20, w: 0.3 },
+        { id: 't8', net: 'SIG_H', layer: 2, x1: 11.2, y1: 0, x2: 11.2, y2: 20, w: 0.3 },
+      ],
+      components: [],
+    },
+    {
+      pcb_PrimitiveComponent: { getAll: async () => [{ getState_Designator: () => 'C1', getState_Name: () => '100nF', getState_Component: () => ({ libraryUuid: 'lib1', uuid: 'u1' }) }], create: async () => { throw new Error('MUST_NOT_CREATE_WHEN_JAMMED'); } },
+      pcb_PrimitivePad: { modify: async () => true },
+      pcb_Drc: { check: async () => true },
+    }
+  );
+  assert.strictEqual(jammedRes.createdCompIds.length, 0, 'must refuse force-inserting when no clean route/via exists');
+  assert.ok(jammedRes.skipped.some(s => s.includes('拒绝硬塞') && s.includes('SIG_A')), 'must explain refusal with exact blocking nets');
+  // DFM-02 catches same-net via touching SMD pad & stacked vias (zero score penalty)
+  const dfmRes = M.buildAuditResult({
+    name: 'dfm_test',
+    components: [{ id: 'c18', designator: 'C18', name: '100nF', role: 'capacitor', x: 10, y: 10 }],
+    pads: [{ id: 'cp1', designator: 'C18', padNum: '2', net: '+5V', x: 10, y: 10, w: 0.8, h: 0.9, layer: 2, hole: 0 }],
+    vias: [
+      { id: 'v1', net: '+5V', x: 9.45, y: 10, d: 0.55 },
+      { id: 'v2', net: '+5V', x: 9.0, y: 10, d: 0.55 },
+    ],
+    traces: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 20, 20], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+  });
+  const dfm02 = dfmRes.findings.filter(f => f.ruleId === 'DFM-02');
+  assert.strictEqual(dfm02.length, 2, 'DFM-02 must flag both via-on-pad and stacked vias');
+  assert.strictEqual(dfmRes.score, 100, 'DFM-02 is read-only INFO with zero score penalty');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
