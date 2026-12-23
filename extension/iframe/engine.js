@@ -2,12 +2,13 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.8.3';
+  const VERSION = '0.9.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
-  const RE_NON_PWR_PREFIX = /^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|CTRL|PWM|LED|BTN|KEY|FB|EN|PG|PWRGD|PGOOD|SENSE|OVP|UVP|OCP|COMP|SS|SW|LX|BST|SYNC|MODE|VREF|REF|ISET|VSET|ALERT|FAULT)_/i;
-  const RE_NON_PWR_SUFFIX = /[_-](EN|FB|PG|PGD|PWRGD|PGOOD|OVERRIDE|OK|SENSE|SENS|SEL|CTL|CTRL|DET|STAT|MON|ALERT|FAULT|LX|BST|COMP|SS|LIM|ISEN|VSEN|REF|ADJ|TRIM|DRV|GATE|PWM|INT|IRQ|RST|RESET|DIS|SHDN|ON|OFF|FLAG|P|N)\d*$/i;
+  const RE_NON_PWR_PREFIX = /^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|MONITOR|CTRL|PWM|LED|BTN|KEY|FB|EN|PG|PWRGD|PGOOD|SENSE|OVP|UVP|OCP|COMP|SS|SW|LX|BST|SYNC|MODE|VREF|REF|ISET|VSET|ALERT|FAULT)_/i;
+  const RE_NON_PWR_SUFFIX = /[_-](EN|FB|PG|PGD|PWRGD|PGOOD|OVERRIDE|OK|SENSE|SENS|MONITOR|MON|SEL|CTL|CTRL|DET|STAT|ALERT|FAULT|LX|BST|COMP|SS|LIM|ISEN|VSEN|REF|ADJ|TRIM|DRV|GATE|PWM|INT|IRQ|RST|RESET|DIS|SHDN|ON|OFF|FLAG|P|N)\d*$/i;
+  const RE_DOMAIN_SIGNAL = /(^|[_-])(I2C\d*|IIC\d*|SDA|SCL|SPI\d*|MOSI|MISO|SCK|SCLK|UART\d*|USART\d*|TXD?|RXD?|GPO|GPIO\d*|INT\d*|IRQ\d*|SYNC|TRIG|ACK|READY|BUSY|CS\d*|NSS|RST|NRST|RESET|PWM|LED|BUZZ|KEY|BTN|SWDIO|SWCLK|JTAG|CAN|LIN|ADC|SENS|STAT|CTRL|CTL|FLAG|DET|MONITOR|DMA|DIR|STEP)[_-](?:1V2|1V8|2V5|2V8|3V3|3\.3V|V3P3|5V|V5|12V|24V)$/i;
   const RE_I2C = /(^|[_-])(I2C\d*_|IIC\d*_)?(SDA|SCL)\d*($|[_-])/i;
   const RE_CAN_LOGIC = /(^|[_-])(FD)?CAN\d*[_-]?(TXD?|RXD?)\d*($|[_-])/i;
   const RE_USB_CC = /(^|[_-])(USB|TYPEC|USBC)?[_-]?(CC[12])$/i;
@@ -21,7 +22,7 @@
   }
 
   function isPowerNet(n) {
-    if (!n || isGndNet(n) || RE_NON_PWR_PREFIX.test(n) || RE_NON_PWR_SUFFIX.test(n)) return false;
+    if (!n || isGndNet(n) || RE_NON_PWR_PREFIX.test(n) || RE_NON_PWR_SUFFIX.test(n) || RE_DOMAIN_SIGNAL.test(n)) return false;
     return RE_POWER.test(n);
   }
 
@@ -238,8 +239,12 @@
       if (!n || RE_CAN_LOGIC.test(n) || isGndNet(n)) continue;
       let m = n.match(/^(.*USB.*?)D([_-]?)P(\d*)$/i);
       if (m) { add('USB', n, [m[1] + 'D' + m[2] + 'M' + m[3], m[1] + 'D' + m[2] + 'N' + m[3]], false); continue; }
+      m = n.match(/^D([_-]?)P(\d*)$/i);
+      if (m) { add('USB', n, ['D' + m[1] + 'M' + m[2], 'D' + m[1] + 'N' + m[2]], false); continue; }
       m = n.match(/^(.*USB.*?)D\+(\d*)$/i);
       if (m) { add('USB', n, [m[1] + 'D-' + m[2]], false); continue; }
+      m = n.match(/^D\+(\d*)$/i);
+      if (m) { add('USB', n, ['D-' + m[1]], false); continue; }
       m = n.match(/^(.*CAN\d*[_-]?)H(\d*)$/i);
       if (m) { add('CAN', n, [m[1] + 'L' + m[2]], false); continue; }
       m = n.match(/^(.*(?:RS)?485\d*[_-]?)A(\d*)$/i);
@@ -528,10 +533,21 @@
       }
     }
 
-    // 4. IF-02: I2C 上拉核验
+    // 4. IF-02: I2C 上拉核验（兼容 ≤100 Ω 串联阻尼电阻一跳追踪）
     const i2cNets = Array.from(allNets).filter((n) => RE_I2C.test(n)).sort();
     for (const net of i2cNets) {
-      const pups = resistors.filter((r) => r.nets.has(net) && Array.from(r.nets).some((x) => x !== net && isPowerNet(x)));
+      const searchNets = new Set([net]);
+      for (const r of resistors) {
+        if (r.nets.has(net) && r.comp.ohm != null && r.comp.ohm > 0 && r.comp.ohm <= 100) {
+          for (const x of r.nets) if (x !== net && !isPowerNet(x) && !isGndNet(x)) searchNets.add(x);
+        }
+      }
+      const pups = resistors.filter((r) => {
+        for (const sn of searchNets) {
+          if (r.nets.has(sn) && Array.from(r.nets).some((x) => x !== sn && isPowerNet(x))) return true;
+        }
+        return false;
+      });
       if (!pups.length) {
         pushFinding({
           ruleId: 'IF-02',
@@ -949,6 +965,103 @@
       }
     }
 
+    // 13.5 XTAL-01: 无源晶振负载电容缺失与距主控过远检查
+    for (const c of comps) {
+      if (c.role !== 'crystal') continue;
+      const xNets = Array.from(compNets.get(c.designator) || []).filter((n) => n && !isGndNet(n) && !isPowerNet(n)).sort();
+      if (!xNets.length) continue;
+      const missingCaps = xNets.filter((xn) => !capacitors.some((cp) => cp.nets.has(xn) && Array.from(cp.nets).some(isGndNet)));
+      if (missingCaps.length) {
+        pushFinding({
+          ruleId: 'XTAL-01',
+          severity: 'P1',
+          category: 'clock',
+          isHighSpeed: true,
+          title: `晶振 ${c.designator} 缺少外部负载电容`,
+          target: `${c.designator} (${missingCaps.join('/')})`,
+          nets: missingCaps,
+          targetPids: pidsForDes([c.designator]),
+          locationMm: [round2(c.x), round2(c.y)],
+          impact: '若主控未内置负载电容，晶振可能不起振或频偏严重，导致上电死机、USB 无法枚举。',
+          fix: `确认手册是否内置电容；若无，请在 ${missingCaps.join('/')} 上各补一颗 C0G/NP0 负载电容到 GND。`,
+        });
+      }
+      let worstD = 0, worstNet = '';
+      for (const xn of xNets) {
+        const xp = (padsByNet.get(xn) || []).filter((p) => p.des === c.designator);
+        const ip = (padsByNet.get(xn) || []).filter((p) => {
+          const mc = compByDes.get(p.des);
+          return mc && mc.role === 'ic';
+        });
+        if (xp.length && ip.length) {
+          let dmin = Infinity;
+          for (const a of xp) for (const b of ip) dmin = Math.min(dmin, dist(a.x, a.y, b.x, b.y));
+          if (dmin < Infinity && dmin > worstD) { worstD = dmin; worstNet = xn; }
+        }
+      }
+      if (worstD > 8.0) {
+        pushFinding({
+          ruleId: 'XTAL-01',
+          severity: 'P1',
+          category: 'clock',
+          isHighSpeed: true,
+          title: `晶振 ${c.designator} 距主控引脚过远（${worstD.toFixed(1)} mm）`,
+          target: `${c.designator} ↔ ${worstNet}`,
+          nets: [worstNet],
+          targetPids: pidsForDes([c.designator]),
+          locationMm: [round2(c.x), round2(c.y)],
+          impact: '长时钟线寄生电容与 EMI 偏大，容易起振余量不足或干扰邻近信号。',
+          fix: `把 ${c.designator} 及其负载电容拖近主控引脚（建议 ≤ 5 mm），下方保持完整地平面。`,
+        });
+      }
+    }
+
+    // 13.6 POUR-01 / STACK-01: 未重建铺铜边界与内层叠层不一致
+    const pourLayerSet = new Set();
+    const pouredLayerSet = new Set();
+    for (const r of regions) {
+      if (r.kind === 'pour') pourLayerSet.add(r.layer);
+      else if (r.kind === 'poured') pouredLayerSet.add(r.layer);
+    }
+    const unpouredLayers = Array.from(pourLayerSet).filter((l) => !pouredLayerSet.has(l)).sort((a, b) => a - b);
+    if (unpouredLayers.length) {
+      pushFinding({
+        ruleId: 'POUR-01',
+        severity: 'P1',
+        category: 'stackup',
+        isHighSpeed: true,
+        title: `L${unpouredLayers.join('/L')} 铺铜边界未重建实铜（POURED=0）`,
+        target: unpouredLayers.map((l) => `L${l}`).join(', '),
+        nets: [],
+        targetPids: [],
+        locationMm: null,
+        impact: '只有铺铜外框没有实际灌铜，导出 Gerber 或参考地连续性可能失效，极易在 AI 自动脚本出板后翻车。',
+        fix: '在嘉立创编辑器执行「工具 → 铺铜管理器 → 全部重建」后再导出 Gerber / 投板。',
+      });
+    }
+    if (stackupOrder.length) {
+      const stackSet = new Set(stackupOrder);
+      const innerUsedSet = new Set();
+      for (const r of regions) if (r.layer >= 15 && r.layer <= 46 && !stackSet.has(r.layer)) innerUsedSet.add(r.layer);
+      for (const s of traces) if (s.layer >= 15 && s.layer <= 46 && !stackSet.has(s.layer)) innerUsedSet.add(s.layer);
+      const innerUsed = Array.from(innerUsedSet).sort((a, b) => a - b);
+      if (innerUsed.length) {
+        pushFinding({
+          ruleId: 'STACK-01',
+          severity: 'P1',
+          category: 'stackup',
+          isHighSpeed: true,
+          title: `内层 L${innerUsed.join('/L')} 有数据但叠层未声明`,
+          target: innerUsed.map((l) => `L${l}`).join(', '),
+          nets: [],
+          targetPids: [],
+          locationMm: null,
+          impact: `物理叠层仅声明 [${stackupOrder.join(', ')}]，与内层铺铜/走线不一致，可能按错层数下单。`,
+          fix: '在叠层管理器中确认真实层数并补齐内电层物理叠层设置。',
+        });
+      }
+    }
+
     // 14. DFT-01: 电源轨缺少专用测试点（Info 提示）
     if (railsWithoutTp.length) {
       pushFinding({
@@ -1194,7 +1307,7 @@
       const layer = Number(safeGet(pr, 'getState_Layer', 'layer')) || 1;
       if (id) pourNetMap.set(id, net);
       const poly = safeGet(pr, 'getState_ComplexPolygon', 'complexPolygon');
-      for (const r of parseCopperPolyList(poly, MIL_TO_MM)) copperRegions.push({ net, layer, rings: r.rings, bbox: r.bbox });
+      for (const r of parseCopperPolyList(poly, MIL_TO_MM)) copperRegions.push({ net, layer, kind: 'pour', rings: r.rings, bbox: r.bbox });
     }
     const rawPoured = await safe(() => api.pcb_PrimitivePoured.getAll(), []);
     for (const pd of rawPoured) {
@@ -1204,7 +1317,7 @@
       const fills = safeGet(pd, 'getState_PourFills', 'pourFills') || [];
       for (const f of fills) {
         const path = (f && f.path) ? f.path : f;
-        for (const r of parseCopperPolyList(path, MIL_TO_MM)) copperRegions.push({ net, layer, rings: r.rings, bbox: r.bbox });
+        for (const r of parseCopperPolyList(path, MIL_TO_MM)) copperRegions.push({ net, layer, kind: 'poured', rings: r.rings, bbox: r.bbox });
       }
     }
     if (api.pcb_PrimitiveFill && api.pcb_PrimitiveFill.getAll) {
@@ -1213,7 +1326,7 @@
         const net = String(safeGet(fl, 'getState_Net', 'net') || '').trim();
         const layer = Number(safeGet(fl, 'getState_Layer', 'layer')) || 1;
         const poly = safeGet(fl, 'getState_ComplexPolygon', 'complexPolygon') || safeGet(fl, 'getState_Polygon', 'polygon');
-        for (const r of parseCopperPolyList(poly, MIL_TO_MM)) copperRegions.push({ net, layer, rings: r.rings, bbox: r.bbox });
+        for (const r of parseCopperPolyList(poly, MIL_TO_MM)) copperRegions.push({ net, layer, kind: 'fill', rings: r.rings, bbox: r.bbox });
       }
     }
     if (api.pcb_PrimitiveRegion && api.pcb_PrimitiveRegion.getAll) {
@@ -1310,10 +1423,11 @@
       }
       if (!head || !body) continue;
       const t = head.type;
-      if (t === 'LAYER_PHYS' && typeof body.zIndex === 'number' && body.zIndex >= 1000 && body.material === 'COPPER') {
+      if (t === 'LAYER_PHYS' && typeof body.zIndex === 'number' && body.zIndex >= 1000) {
         try {
           const arr = JSON.parse(head.id);
-          if (Array.isArray(arr) && typeof arr[1] === 'number') phys.push([body.zIndex, arr[1]]);
+          const lid = Array.isArray(arr) && typeof arr[1] === 'number' ? arr[1] : -1;
+          if (lid === 1 || lid === 2 || (lid >= 15 && lid <= 46)) phys.push([body.zIndex, lid]);
         } catch (_) {}
       } else if (t === 'POUR' && needCopper) {
         const net = String(body.netName || '').trim();
@@ -1321,7 +1435,7 @@
         if (head.id) pourNet.set(head.id, net);
         if (Array.isArray(body.path)) {
           const ring = parsePolygonToRing(body.path, MIL_TO_MM);
-          if (ring.length >= 3) target.copperRegions.push({ net, layer, rings: [ring], bbox: ringBbox(ring) });
+          if (ring.length >= 3) target.copperRegions.push({ net, layer, kind: 'pour', rings: [ring], bbox: ringBbox(ring) });
         }
       } else if (t === 'POURED' && needCopper) {
         const net = pourNet.get(body.pourId) || String(body.netName || '').trim();
@@ -1333,10 +1447,10 @@
           const scale10 = MIL_TO_MM * 10;
           if (Array.isArray(pf.path[0])) {
             const rings = pf.path.map((r) => parsePolygonToRing(r, scale10)).filter((r) => r.length >= 3);
-            if (rings.length) target.copperRegions.push({ net, layer, rings, bbox: ringBbox(rings[0]) });
+            if (rings.length) target.copperRegions.push({ net, layer, kind: 'poured', rings, bbox: ringBbox(rings[0]) });
           } else {
             const ring = parsePolygonToRing(pf.path, scale10);
-            if (ring.length >= 3) target.copperRegions.push({ net, layer, rings: [ring], bbox: ringBbox(ring) });
+            if (ring.length >= 3) target.copperRegions.push({ net, layer, kind: 'poured', rings: [ring], bbox: ringBbox(ring) });
           }
         }
       } else if (t === 'FILL' && needCopper) {
@@ -1344,7 +1458,7 @@
         const layer = Number(body.layerId) || 1;
         if (Array.isArray(body.path)) {
           const ring = parsePolygonToRing(body.path, MIL_TO_MM);
-          if (ring.length >= 3) target.copperRegions.push({ net, layer, rings: [ring], bbox: ringBbox(ring) });
+          if (ring.length >= 3) target.copperRegions.push({ net, layer, kind: 'fill', rings: [ring], bbox: ringBbox(ring) });
         }
       } else if (t === 'REGION' && needKeepout && /PROHIBIT/i.test(String(body.ruleType || ''))) {
         const layer = Number(body.layerId) || 12;

@@ -29,8 +29,8 @@ class TestM4PublicCasesAndBlindRegressions(unittest.TestCase):
         eprj = ROOT / "cases" / "01_stm32_sensor_node" / "stm32_sensor_node.eprj3"
         proj = load_project(eprj)
         self.assertEqual(proj.parse_errors, 0)
-        self.assertEqual(len(proj.components), 19)
-        self.assertEqual(len(proj.pads), 56)
+        self.assertEqual(len(proj.components), 20)
+        self.assertEqual(len(proj.pads), 58)
 
         audit = run_circuit_audit(proj)
         self.assertTrue(audit["summary"]["passed_no_p0"])

@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.8.3.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.9.0.eext"
 
 
 def _find_node() -> str | None:
@@ -171,6 +171,45 @@ const oscStub = M.buildAuditResult({
   drc: { executed: true, count: 0 },
 });
 assert.ok(oscStub.findings.some(f => f.ruleId === 'HS-06'), 'true stub was missed');
+
+// 5. v0.9.0 real-board blind-test regressions (domain signal, 1-hop I2C, bare DP/DM, XTAL-01, POUR-01, STACK-01)
+const v09 = M.buildAuditResult({
+  name: 'v09_regressions',
+  components: [
+    { id: 'u1', designator: 'U1', name: 'STM32', role: 'ic', x: 20, y: 20 },
+    { id: 'r39', designator: 'R39', name: '22Ω', value: '22Ω', role: 'resistor', x: 22, y: 20 },
+    { id: 'r37', designator: 'R37', name: '4.7kΩ', value: '4.7kΩ', role: 'resistor', x: 24, y: 20 },
+    { id: 'x1', designator: 'X1', name: '12MHz', role: 'crystal', x: 32, y: 20 },
+  ],
+  pads: [
+    { id: 'p1', designator: 'U1', padNum: '1', net: 'I2C_SCL_1V8', x: 20, y: 20 },
+    { id: 'p2', designator: 'R39', padNum: '1', net: 'I2C_SCL_1V8', x: 22, y: 20 },
+    { id: 'p3', designator: 'R39', padNum: '2', net: '$N1', x: 22.5, y: 20 },
+    { id: 'p4', designator: 'R37', padNum: '1', net: '$N1', x: 24, y: 20 },
+    { id: 'p5', designator: 'R37', padNum: '2', net: '+3V3', x: 24.5, y: 20 },
+    { id: 'p6', designator: 'X1', padNum: '1', net: 'XTAL1', x: 32, y: 20 },
+    { id: 'p7', designator: 'U1', padNum: '2', net: 'XTAL1', x: 20, y: 21 },
+    { id: 'p8', designator: 'U1', padNum: '3', net: 'DP1', x: 20, y: 22 },
+    { id: 'p9', designator: 'U1', padNum: '4', net: 'DM1', x: 20, y: 23 },
+  ],
+  traces: [
+    { id: 'td1', net: 'DP1', layer: 1, x1: 20, y1: 22, x2: 30, y2: 22, w: 0.2 },
+    { id: 'td2', net: 'DM1', layer: 1, x1: 20, y1: 23, x2: 26, y2: 23, w: 0.2 },
+  ],
+  vias: [],
+  copperRegions: [{ net: 'GND', layer: 15, kind: 'pour', rings: [[[0,0],[10,0],[10,10],[0,10]]], bbox: [0,0,10,10] }],
+  keepouts: [],
+  outlineBbox: [0, 0, 50, 40],
+  stackupOrder: [1, 2],
+  drc: { executed: true, count: 0 },
+});
+const v09Ids = new Set(v09.findings.map(f => f.ruleId));
+assert.ok(!v09.findings.some(f => f.ruleId === 'PWR-01' && f.target.includes('I2C_SCL_1V8')), 'domain signal misclassified as power');
+assert.ok(!v09.findings.some(f => f.ruleId === 'IF-02'), '1-hop 22ohm series resistor pullup missed');
+assert.ok(v09Ids.has('IF-01'), 'bare DP1/DM1 USB diff pair missed');
+assert.ok(v09Ids.has('XTAL-01'), 'XTAL-01 missing');
+assert.ok(v09Ids.has('POUR-01'), 'POUR-01 missing');
+assert.ok(v09Ids.has('STACK-01'), 'STACK-01 missing');
 console.log('NODE_ENGINE_OK score=' + bad.score + ' rules=' + Array.from(ruleIds).sort().join(','));
 """
         proc = subprocess.run(

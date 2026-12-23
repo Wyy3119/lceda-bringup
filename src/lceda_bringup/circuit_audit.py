@@ -28,11 +28,15 @@ _RESET_RE = re.compile(r"(^|[_-])(NRST|RST|RESET|EN_RST)\d*$", re.IGNORECASE)
 
 
 _NON_POWER_PREFIX_RE = re.compile(
-    r"^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|CTRL|PWM|LED|BTN|KEY|FB|EN|PG|PWRGD|PGOOD|SENSE|OVP|UVP|OCP|COMP|SS|SW|LX|BST|SYNC|MODE|VREF|REF|ISET|VSET|ALERT|FAULT)_",
+    r"^(ADC|SENS|LEVEL|DET|SIG|MEAS|MON|MONITOR|CTRL|PWM|LED|BTN|KEY|FB|EN|PG|PWRGD|PGOOD|SENSE|OVP|UVP|OCP|COMP|SS|SW|LX|BST|SYNC|MODE|VREF|REF|ISET|VSET|ALERT|FAULT)_",
     re.IGNORECASE,
 )
 _NON_POWER_SUFFIX_RE = re.compile(
-    r"[_-](EN|FB|PG|PGD|PWRGD|PGOOD|OVERRIDE|OK|SENSE|SENS|SEL|CTL|CTRL|DET|STAT|MON|ALERT|FAULT|LX|BST|COMP|SS|LIM|ISEN|VSEN|REF|ADJ|TRIM|DRV|GATE|PWM|INT|IRQ|RST|RESET|DIS|SHDN|ON|OFF|FLAG|P|N)\d*$",
+    r"[_-](EN|FB|PG|PGD|PWRGD|PGOOD|OVERRIDE|OK|SENSE|SENS|MONITOR|MON|SEL|CTL|CTRL|DET|STAT|ALERT|FAULT|LX|BST|COMP|SS|LIM|ISEN|VSEN|REF|ADJ|TRIM|DRV|GATE|PWM|INT|IRQ|RST|RESET|DIS|SHDN|ON|OFF|FLAG|P|N)\d*$",
+    re.IGNORECASE,
+)
+_DOMAIN_SUFFIXED_SIGNAL_RE = re.compile(
+    r"(^|[_-])(I2C\d*|IIC\d*|SDA|SCL|SPI\d*|MOSI|MISO|SCK|SCLK|UART\d*|USART\d*|TXD?|RXD?|GPO|GPIO\d*|INT\d*|IRQ\d*|SYNC|TRIG|ACK|READY|BUSY|CS\d*|NSS|RST|NRST|RESET|PWM|LED|BUZZ|KEY|BTN|SWDIO|SWCLK|JTAG|CAN|LIN|ADC|SENS|STAT|CTRL|CTL|FLAG|DET|MONITOR|DMA|DIR|STEP)[_-](?:1V2|1V8|2V5|2V8|3V3|3\.3V|V3P3|5V|V5|12V|24V)$",
     re.IGNORECASE,
 )
 
@@ -42,7 +46,13 @@ def is_gnd_net(net: str) -> bool:
 
 
 def is_power_net(net: str) -> bool:
-    if not net or is_gnd_net(net) or _NON_POWER_PREFIX_RE.search(net) or _NON_POWER_SUFFIX_RE.search(net):
+    if (
+        not net
+        or is_gnd_net(net)
+        or _NON_POWER_PREFIX_RE.search(net)
+        or _NON_POWER_SUFFIX_RE.search(net)
+        or _DOMAIN_SUFFIXED_SIGNAL_RE.search(net)
+    ):
         return False
     return bool(_POWER_RE.search(net))
 
@@ -158,9 +168,17 @@ def _find_diff_pairs(all_nets: Set[str]) -> List[Dict[str, str]]:
         if m:
             _add("USB", net, [f"{m.group(1)}D{m.group(2)}M{m.group(3)}", f"{m.group(1)}D{m.group(2)}N{m.group(3)}"])
             continue
+        m = re.match(r"^D([_-]?)P(\d*)$", net, re.IGNORECASE)
+        if m:
+            _add("USB", net, [f"D{m.group(1)}M{m.group(2)}", f"D{m.group(1)}N{m.group(2)}"])
+            continue
         m = re.match(r"^(.*USB.*?)D\+(\d*)$", net, re.IGNORECASE)
         if m:
             _add("USB", net, [f"{m.group(1)}D-{m.group(2)}"])
+            continue
+        m = re.match(r"^D\+(\d*)$", net, re.IGNORECASE)
+        if m:
+            _add("USB", net, [f"D-{m.group(1)}"])
             continue
         m = re.match(r"^(.*CAN\d*[_-]?)H(\d*)$", net, re.IGNORECASE)
         if m:
@@ -238,12 +256,24 @@ def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> 
                 "advisory": False,
             })
 
-    # 4. IF-02: I2C（SDA/SCL）上拉电阻及真实解码阻值核验
+    # 4. IF-02: I2C（SDA/SCL）上拉电阻及真实解码阻值核验（兼容 ≤100 Ω 串联阻尼电阻一跳追踪）
     i2c_nets = sorted(n for n in all_nets if _I2C_RE.search(n))
     for net in i2c_nets:
-        pullups: List[Component] = []
+        search_nets = {net}
         for des, rnets in sorted(resistors.items()):
-            if net in rnets and any(is_power_net(x) for x in rnets if x != net):
+            rcomp = comp_map[des]
+            if net in rnets and rcomp.ohm is not None and 0.0 < rcomp.ohm <= 100.0:
+                for x in rnets:
+                    if x != net and not is_power_net(x) and not is_gnd_net(x):
+                        search_nets.add(x)
+        pullups: List[Component] = []
+        seen_pu: Set[str] = set()
+        for des, rnets in sorted(resistors.items()):
+            if des in seen_pu:
+                continue
+            matched_n = next((sn for sn in search_nets if sn in rnets), None)
+            if matched_n and any(is_power_net(x) for x in rnets if x != matched_n):
+                seen_pu.add(des)
                 pullups.append(comp_map[des])
         if not pullups:
             findings.append({
@@ -355,6 +385,90 @@ def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> 
                     "message": f"MCU 启动脚 {net} 未检测到上下拉偏置电阻，悬空可能导致偶发无法正常启动",
                     "advisory": True,
                 })
+
+    # 7.5 XTAL-01: 无源晶振负载电容缺失与距主控过远检查（AI 画板高频翻车点）
+    for comp in project.components:
+        if comp.role != "crystal":
+            continue
+        x_nets = sorted(
+            n for n in comp_nets.get(comp.designator, ())
+            if n and not is_gnd_net(n) and not is_power_net(n)
+        )
+        if not x_nets:
+            continue
+        missing_caps = [
+            xn for xn in x_nets
+            if not any(xn in cns and any(is_gnd_net(g) for g in cns) for cns in capacitors.values())
+        ]
+        if missing_caps:
+            findings.append({
+                "rule_id": "XTAL-01",
+                "severity": "P1",
+                "category": "clock",
+                "net": "/".join(missing_caps),
+                "target": comp.display_label(),
+                "message": f"晶振 {comp.display_label()} 引脚网络 {'/'.join(missing_caps)} 未检测到对地负载电容（若芯片未内置负载电容，请按 CL 公式补齐两颗 C0G/NP0 电容）",
+                "advisory": True,
+            })
+        worst_dist = 0.0
+        worst_pair = ""
+        for xn in x_nets:
+            x_pads = [p for p in project.pads if p.designator == comp.designator and p.net == xn]
+            ic_pads = [
+                p for p in project.pads
+                if p.net == xn and comp_map.get(p.designator) and comp_map[p.designator].role == "ic"
+            ]
+            if x_pads and ic_pads:
+                d_min = min(((xp.x_mm - ip.x_mm) ** 2 + (xp.y_mm - ip.y_mm) ** 2) ** 0.5 for xp in x_pads for ip in ic_pads)
+                if d_min > worst_dist:
+                    worst_dist = d_min
+                    worst_pair = xn
+        if worst_dist > 8.0:
+            findings.append({
+                "rule_id": "XTAL-01",
+                "severity": "P1",
+                "category": "clock",
+                "net": worst_pair,
+                "target": comp.display_label(),
+                "message": f"晶振 {comp.display_label()} 距主控最近时钟焊盘达 {worst_dist:.2f} mm（> 8.0 mm），寄生电容与时钟 EMI 偏大，建议紧贴 MCU 摆放",
+                "advisory": True,
+            })
+
+    # 7.6 POUR-01 / STACK-01: 未重建实铜边界与内层叠层不一致检查
+    pour_layers = sorted({r.layer_id for r in project.copper_regions if r.kind == "pour"})
+    poured_layers = {r.layer_id for r in project.copper_regions if r.kind == "poured"}
+    unpoured_layers = [lid for lid in pour_layers if lid not in poured_layers]
+    if unpoured_layers:
+        names = [project.layers.get(lid, f"L{lid}") for lid in unpoured_layers]
+        findings.append({
+            "rule_id": "POUR-01",
+            "severity": "P1",
+            "category": "stackup",
+            "net": "",
+            "target": ", ".join(names),
+            "message": f"铜层 {', '.join(names)} 存在未重建的铺铜边界（POURED=0），导出 Gerber 或参考地连续性可能失效，请在编辑器执行全部重建覆铜",
+            "advisory": True,
+        })
+    if project.stackup_order:
+        stack_set = set(project.stackup_order)
+        inner_used = sorted({
+            r.layer_id for r in project.copper_regions
+            if 15 <= r.layer_id <= 46 and r.layer_id not in stack_set
+        } | {
+            t.layer_id for t in project.traces
+            if 15 <= t.layer_id <= 46 and t.layer_id not in stack_set
+        })
+        if inner_used:
+            inames = [project.layers.get(lid, f"L{lid}") for lid in inner_used]
+            findings.append({
+                "rule_id": "STACK-01",
+                "severity": "P1",
+                "category": "stackup",
+                "net": "",
+                "target": ", ".join(inames),
+                "message": f"内层 {', '.join(inames)} 存在铺铜或走线，但物理叠层 LAYER_PHYS 仅声明 {project.stackup_order}，请核对板层数量与叠层配置",
+                "advisory": True,
+            })
 
     # 8. DFT-01: 关键电源轨专用测试点覆盖率统计（信息级提示）
     rails_without_tp = [r["net"] for r in power_tree["power_rails"] if not r["dedicated_testpoints"]]

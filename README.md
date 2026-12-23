@@ -1,6 +1,14 @@
 # LCEDA-Bringup — 嘉立创 `.eprj3` 硬件上电调试与电路防呆套件
 
-> **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098)
+> **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098) · [真实 AI/开源板盲测报告](docs/benchmarks/real_rev1_blind_test.md)
+
+## 原生插件：下单前照妖镜（`.eext`，`v0.9.0` 零环境即装即用）
+
+**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.9.0.eext`](extension/dist/lceda-bringup-mirror_v0.9.0.eext)**（34 KB、纯本地运行、零 Python/服务器依赖）：
+
+- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.9.0.eext` 启用；
+- 在 PCB 编辑器顶部 **高级 → 照妖镜 → 一键打样前体检**，毫秒级输出 **「原生严格 DRC vs 照妖镜评分」** 红/黄/绿灯结论（`DRC > 0` 自动降级黄灯防误导），点击问题卡片直接**缩放高亮画布位置**，支持一键导出 `1080×720` **投板体检卡 PNG** 与 Markdown 报告；
+- `v0.9.0` 与 Python 引擎同步完成 **37 块公开工程**（含官方 `easyeda/using-easyeda-cli-to-design-pcb-with-ai`、`S3-PX4-FC`、`EasyBoard`、`entrylens`、`OpenEMG`、`USB Hub 2.0`、`Balance-Car`）盲测校准，新增 **`XTAL-01`**（晶振负载电容/距离）与 **`POUR-01` / `STACK-01`**（未重建铺铜/内层叠层遗漏），并在 2 个独立 AI 4 层板上真实命中 `STACK-01`。完整数据与诚实边界见 [真实开源与 AI 画板盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
 
 [![CI](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
@@ -65,7 +73,7 @@ lceda-bringup/
 │   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
 │   ├── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
 │   └── benchmark_models.py    # 多模型厂商（10 家厂商）同任务兼容评测脚本
-├── tests/                  # 自动化单元测试（31/31 unittest）
+├── tests/                  # 自动化单元测试（33/33 unittest，含 JS 引擎回归）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
 ```
@@ -81,7 +89,7 @@ lceda-bringup/
 git clone https://github.com/Wyy3119/lceda-bringup.git
 cd lceda-bringup
 
-# 2. 运行全部单元测试（31/31 通过）
+# 2. 运行全部单元测试（33/33 通过）
 python -m unittest discover -s tests -v
 
 # 2.5 一键批跑仓库内置 4 套公开 .eprj3 案例（产出工单/反查报告/2D 看板/1:1 针床 .eprj3）

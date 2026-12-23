@@ -49,6 +49,12 @@ def _is_gnd(net: str) -> bool:
     return bool(net and _GND_RE.search(net))
 
 
+_NON_DIFF_HS_PREFIX_RE = re.compile(
+    r"^(?:M|MOT|MOTOR|SPK|SPKR|SPEAKER|BATT?|BAT|B|LED|BUZZ|BUZ|HEAT|FAN|RELAY|COIL|SOL|CELL|PV|VIN|VOUT|VCC|VDD|PWR|SHUNT|ISEN|OUT|IN|CH|J|P|CN)\d*$",
+    re.IGNORECASE,
+)
+
+
 def find_extended_diff_pairs(all_nets: Set[str], exclude_pairs: Optional[Set[Tuple[str, str]]] = None) -> List[Dict[str, str]]:
     """识别主板/高速板上除 USB/CAN/RS485 外的高速差分对（PCIe/DDI/HDMI/SATA/LAN/MIPI/LVDS/DDR/通用 DP-DN/+/-）。"""
     upper_map = {n.upper(): n for n in all_nets if n}
@@ -61,8 +67,11 @@ def find_extended_diff_pairs(all_nets: Set[str], exclude_pairs: Optional[Set[Tup
             m = pat.match(net)
             if not m:
                 continue
-            # 通用 +/- 或 _DP/_DN 排除 USB/CAN/RS485（由 IF-01 处理）
-            if proto == "HS" and re.search(r"USB|CAN|485", net, re.IGNORECASE):
+            # 通用 +/- 或 _DP/_DN 排除 USB/CAN/RS485 及电机/电池/LED/电源/端子等非高速网络
+            if proto == "HS" and (
+                re.search(r"USB|CAN|485", net, re.IGNORECASE)
+                or _NON_DIFF_HS_PREFIX_RE.match(m.group(1))
+            ):
                 break
             matched = False
             for cand in make_cands(m):
@@ -458,10 +467,9 @@ def run_highspeed_audit(
     for (net, lid), segs in sorted(traces_by_net_layer.items()):
         if net not in hs_nets or not segs:
             continue
+        # 包含全部同网同层线段（含 <0.05 mm 焊盘入口微短线），避免虚假 HS-06 Stub
         adj: Dict[Tuple[int, int], List[Tuple[TraceSegment, Tuple[float, float]]]] = defaultdict(list)
         for s in segs:
-            if s.length_mm < 0.05:
-                continue
             adj[_snap(s.start_mm)].append((s, s.end_mm))
             adj[_snap(s.end_mm)].append((s, s.start_mm))
         net_pads = [p for p in pads_by_net.get(net, ()) if p.layer_id in (lid, 12)]
@@ -496,7 +504,7 @@ def run_highspeed_audit(
                                 "location": {"x_mm": round(vx, 3), "y_mm": round(vy, 3), "layer_id": lid},
                             })
             w_min, w_max = min(sa.width_mm, sb.width_mm), max(sa.width_mm, sb.width_mm)
-            if w_min > 0.01 and (w_max - w_min) >= 0.05 and (w_max / w_min) >= 1.6:
+            if w_min > 0.01 and sa.length_mm >= 0.05 and sb.length_mm >= 0.05 and (w_max - w_min) >= 0.05 and (w_max / w_min) >= 1.6:
                 near_pad = any(math.hypot(vx - p.x_mm, vy - p.y_mm) <= 0.6 for p in net_pads)
                 if not near_pad:
                     hs05_total += 1
@@ -513,16 +521,19 @@ def run_highspeed_audit(
                             "location": {"x_mm": round(vx, 3), "y_mm": round(vy, 3), "layer_id": lid},
                         })
 
-        # HS-06: 悬挂残桩（度=1 且远离任何同网络焊盘与过孔）
+        # HS-06: 悬挂残桩（度=1 且远离任何同网络焊盘、过孔及 T 型支路）
         for key, items in adj.items():
             if len(items) != 1:
                 continue
             seg, _ = items[0]
-            if seg.length_mm < 0.4:
+            if seg.length_mm < 0.8:
                 continue
             vx, vy = key[0] / 20.0, key[1] / 20.0
-            near_term = any(math.hypot(vx - p.x_mm, vy - p.y_mm) <= 0.55 for p in net_pads) or \
-                        any(math.hypot(vx - v.x_mm, vy - v.y_mm) <= 0.45 for v in net_vs)
+            near_term = (
+                any(math.hypot(vx - p.x_mm, vy - p.y_mm) <= max(p.width_mm, p.height_mm, 0.6) * 0.75 + 0.35 for p in net_pads)
+                or any(math.hypot(vx - v.x_mm, vy - v.y_mm) <= max(v.diameter_mm, 0.6) + 0.35 for v in net_vs)
+                or any(other is not seg and _seg_point_dist(vx, vy, other) <= max(other.width_mm, seg.width_mm, 0.25) + 0.25 for other in segs)
+            )
             if not near_term:
                 hs06_total += 1
                 if counts["HS-06"] < 8:

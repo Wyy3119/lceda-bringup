@@ -341,6 +341,7 @@ def build_case_01(cases_root: Path) -> Path:
     d_fuse = b.add_device("SMD1206P100TF", ["TVS/保险丝/板级保护", "自恢复保险丝"], fps["F1206"])
     d_ldo = b.add_device("AMS1117-3.3", ["电源管理", "线性稳压器(LDO)"], fps["SOT223"])
     d_c100n = b.add_device("CC0603KRX7R9BB104", ["电容", "贴片电容(MLCC)"], fps["C0603"])
+    d_c22p = b.add_device("CL10C220JB8NNNC", ["电容", "贴片电容(MLCC)"], fps["C0603"])
     d_r51k = b.add_device("0603WAF5101T5E", ["电阻", "贴片电阻"], fps["R0603"])
     d_r47k = b.add_device("0603WAF4701T5E", ["电阻", "贴片电阻"], fps["R0603"])
     d_r10k = b.add_device("0603WAF1002T5E", ["电阻", "贴片电阻"], fps["R0603"])
@@ -370,7 +371,8 @@ def build_case_01(cases_root: Path) -> Path:
         "1": "+3V3", "2": "GND", "3": "OSC_IN", "4": "BOOT0", "5": "NRST",
         "6": "UART1_RX", "7": "UART1_TX", "8": "I2C1_SCL", "9": "I2C1_SDA", "10": "+3V3",
     })
-    b.place_component("Y1", d_xtal, "8MHz_XTAL", fps["XTAL2"], 36.0, 16.0, {"1": "OSC_IN", "2": "GND"})
+    b.place_component("Y1", d_xtal, "8MHz_XTAL", fps["XTAL2"], 40.0, 24.5, {"1": "OSC_IN", "2": "GND"})
+    b.place_component("C4", d_c22p, "CL10C220JB8NNNC", fps["C0603"], 38.0, 27.5, {"1": "OSC_IN", "2": "GND"})
     b.place_component("R3", d_r47k, "0603WAF4701T5E", fps["R0603"], 56.0, 34.0, {"1": "+3V3", "2": "I2C1_SDA"})
     b.place_component("R4", d_r47k, "0603WAF4701T5E", fps["R0603"], 56.0, 30.0, {"1": "+3V3", "2": "I2C1_SCL"})
     b.place_component("R5", d_r10k, "0603WAF1002T5E", fps["R0603"], 36.0, 22.0, {"1": "BOOT0", "2": "GND"})
