@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.15.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.16.0.eext"
 
 
 def _find_node() -> str | None:
@@ -50,7 +50,7 @@ class ExtensionPackageTest(unittest.TestCase):
             self.skipTest("Node.js unavailable")
         script = r"""
 const assert = require('assert');
-const M = require(process.argv[1]);
+const M = require(process.argv[2]);
 
 // 1. Clean board -> 100/100 green
 const clean = M.buildAuditResult({
@@ -564,18 +564,87 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(rbCap.deletedComps, 1, 'rollback must delete placed 100nF cap');
   assert.strictEqual(addedComps.size, 0);
 
+  // 14. v0.16.0: BOM cost-down (Basic vs Extended vs Missing, strict same-pkg swap, cross-pkg advisory & full rollback)
+  assert.strictEqual(M.normalizePkg('C0603'), '0603');
+  assert.strictEqual(M.normalizePkg('SOT-223-3_L6.5-W3.4-P2.30-LS7.0-BR'), 'SOT-223');
+  assert.strictEqual(M.normalizePkg('SOIC-8'), 'SOP-8');
+  const bomComps = new Map([
+    ['u1', { id: 'u1', sup: 'C2891839', mpn: 'AMS1117-3.3', mfr: 'YYT', name: 'AMS1117-3.3', other: { 'Supplier Part': 'C2891839', 'JLCPCB Part Class': 'Extended Part' }, locked: true }],
+  ]);
+  const bomEda = {
+    lib_Device: {
+      searchByProperties: async ({ supplierId }) => {
+        if (supplierId === 'C2891839') return [{ uuid: 'd1', name: 'AMS1117-3.3', supplierId: 'C2891839', manufacturer: 'YYT', manufacturerId: 'AMS1117-3.3', footprintName: 'SOT-223-3_L6.5', otherProperty: { 'Supplier Part': 'C2891839', 'JLCPCB Part Class': 'Extended Part' } }];
+        if (supplierId === 'C14663') return [{ uuid: 'd2', name: 'CC0603KRX7R9BB104', supplierId: 'C14663', manufacturer: 'YAGEO', manufacturerId: 'CC0603KRX7R9BB104', footprintName: 'C0603', otherProperty: { 'Supplier Part': 'C14663', 'JLCPCB Part Class': 'Basic Part' } }];
+        return [];
+      },
+      search: async (kw) => {
+        if (/AMS1117/i.test(kw)) return [{ uuid: 'db', name: 'AMS1117-3.3', supplierId: 'C6186', manufacturer: 'AMS', manufacturerId: 'AMS1117-3.3', footprintName: 'SOT-223-3', otherProperty: { 'Supplier Part': 'C6186', 'JLCPCB Part Class': 'Basic Part', Datasheet: 'https://item.szlcsc.com/1.html' } }];
+        if (/CH340C/i.test(kw)) return [{ uuid: 'dc', name: 'CH340C', supplierId: 'C84681', manufacturer: 'WCH', manufacturerId: 'CH340C', footprintName: 'SOP-16', otherProperty: { 'Supplier Part': 'C84681', 'JLCPCB Part Class': 'Extended Part' } }];
+        return [];
+      },
+    },
+    pcb_PrimitiveComponent: {
+      get: async (id) => {
+        const c = bomComps.get(id);
+        return { getState_SupplierId: () => c.sup, getState_ManufacturerId: () => c.mpn, getState_Manufacturer: () => c.mfr, getState_Name: () => c.name, getState_OtherProperty: () => c.other, getState_PrimitiveLock: () => c.locked };
+      },
+      modify: async (id, opts) => {
+        const c = bomComps.get(id);
+        if (opts.supplierId != null) c.sup = opts.supplierId;
+        if (opts.manufacturerId != null) c.mpn = opts.manufacturerId;
+        if (opts.manufacturer != null) c.mfr = opts.manufacturer;
+        if (opts.name != null) c.name = opts.name;
+        if (opts.otherProperty != null) c.other = opts.otherProperty;
+        if (opts.primitiveLock != null) c.locked = opts.primitiveLock;
+        return true;
+      },
+    },
+  };
+  const bomBoard = {
+    components: [
+      { id: 'u1', designator: 'U1', name: 'AMS1117-3.3', mpn: 'AMS1117-3.3', supplierId: 'C2891839', footprint: 'SOT-223-3_L6.5', role: 'regulator' },
+      { id: 'c1', designator: 'C1', name: '100nF', supplierId: 'C14663', footprint: 'C0603', value: '100nF', role: 'capacitor' },
+      { id: 'u2', designator: 'U2', name: 'FT232RL', mpn: 'FT232RL', footprint: 'SSOP-28', role: 'ic' },
+      { id: 'u3', designator: 'U3', name: 'FAKE_AI_999', mpn: 'FAKE_AI_999', footprint: 'QFN-16', role: 'ic' },
+    ],
+  };
+  const bomRep = await M.scanBomCostDown(bomBoard, bomEda);
+  assert.strictEqual(bomRep.basicCount, 1);
+  assert.strictEqual(bomRep.extendedCount, 1);
+  assert.strictEqual(bomRep.dropInCount, 1);
+  assert.strictEqual(bomRep.reviewAltCount, 1);
+  assert.strictEqual(bomRep.notFoundCount, 2);
+  const dropItem = bomRep.items.find(i => i.displayName === 'AMS1117-3.3');
+  assert.strictEqual(dropItem.status, 'drop_in_basic');
+  assert.strictEqual(dropItem.swapCandidate.supplierId, 'C6186');
+  const ftItem = bomRep.items.find(i => i.displayName === 'FT232RL');
+  assert.strictEqual(ftItem.status, 'review_alt', 'FT232RL->CH340C must be advisory only, never blind swap');
+  const txSwap = await M.applyBomSwapPreview(dropItem, dropItem.swapCandidate, bomEda);
+  assert.strictEqual(bomComps.get('u1').sup, 'C6186');
+  assert.strictEqual(bomComps.get('u1').locked, true, 'must preserve primitiveLock after swap');
+  await M.rollbackBomSwap(txSwap, bomEda);
+  assert.strictEqual(bomComps.get('u1').sup, 'C2891839', 'rollback must restore exact original Cxxxxx');
+
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
   console.log('NODE_ENGINE_OK score=' + bad.score + ' tx_vias=' + tx.createdViaIds.length + ' tx_moves=' + tx.movedComponents.length);
 })().catch(e => { console.error(e); process.exit(1); });
 """
-        proc = subprocess.run(
-            [node, "-e", script, str(ENGINE_JS)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=15,
-        )
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(script)
+            tmp_js = Path(tf.name)
+        try:
+            proc = subprocess.run(
+                [node, str(tmp_js), str(ENGINE_JS)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+            )
+        finally:
+            tmp_js.unlink(missing_ok=True)
         self.assertEqual(proc.returncode, 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
         self.assertIn("NODE_ENGINE_OK", proc.stdout)
 

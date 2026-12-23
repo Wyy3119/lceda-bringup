@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.15.0';
+  const VERSION = '0.16.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -1327,15 +1327,17 @@
       const des = String(safeGet(c, 'getState_Designator', 'designator') || '').trim();
       const name = String(safeGet(c, 'getState_Name', 'name') || '');
       const mpn = String(safeGet(c, 'getState_ManufacturerId', 'manufacturerId') || '');
+      const other = safeGet(c, 'getState_OtherProperty', 'otherProperty') || {};
+      const mfr = String(safeGet(c, 'getState_Manufacturer', 'manufacturer') || '');
+      const supplierId = String(safeGet(c, 'getState_SupplierId', 'supplierId') || other['Supplier Part'] || '').trim();
       const fpObj = safeGet(c, 'getState_Footprint', 'footprint');
       const fpName = (fpObj && typeof fpObj === 'object') ? (fpObj.name || '') : String(fpObj || '');
-      const other = safeGet(c, 'getState_OtherProperty', 'otherProperty') || {};
       const val = String(other.Value || other.value || '');
       const tags = String(other['Device Tag'] || other.Tags || other.Category || '');
       const x = (Number(safeGet(c, 'getState_X', 'x')) || 0) * MIL_TO_MM;
       const y = (Number(safeGet(c, 'getState_Y', 'y')) || 0) * MIL_TO_MM;
       const layer = Number(safeGet(c, 'getState_Layer', 'layer')) || 1;
-      const compObj = { id: cid, designator: des, name, mpn, footprint: fpName, value: val, tags, x, y, layer };
+      const compObj = { id: cid, designator: des, name, mpn, mfr, supplierId, footprint: fpName, value: val, tags, x, y, layer, otherProperty: other };
       components.push(compObj);
 
       if (typeof c.getAllPins === 'function') {
@@ -2804,6 +2806,304 @@
     return canvas;
   }
 
+  // ============ BOM 降本替换（直连嘉立创系统库 · 零假价格/零编造编号） ============
+  const BOM_ALT_CATALOG = [
+    { re: /^(LD|NCP|LM)1117.*3\.?3/i, alts: ['AMS1117-3.3'], note: 'LDO 降本：核对最大输入耐压、压差及输出电容 ESR（SOT-223 引脚通常一致）' },
+    { re: /^AMS1117[-_ ]?3\.?3/i, alts: ['AMS1117-3.3'], note: '优先选用嘉立创基础库同封装 AMS1117-3.3，可免扩展库换料费' },
+    { re: /^(FT232RL|FT232RQ|CP2102|CP2104|PL2303)/i, alts: ['CH340C', 'CH340N'], crossPkg: true, note: '国产免晶振 USB-UART：封装/引脚与原芯片不同，不可直接热换，需改原理图/PCB 并核对驱动' },
+    { re: /^(MCP73831|BQ24040)/i, alts: ['TP4056', 'TC4056A'], crossPkg: true, note: '常用锂电充电替代：封装不同且需重新计算 PROG 充电电流电阻，需改板' },
+    { re: /^(MAX485|ADM485)/i, alts: ['MAX485ESA', 'TP8485E'], note: '5V RS485 收发器平替：核对 5V 供电、SOP-8 封装与 ESD/温度等级' },
+    { re: /^(SP3485|MAX3485)/i, alts: ['SIT3485E', 'SP3485EN'], note: '3.3V RS485 收发器平替：核对 3.3V 供电、SOP-8 封装与速率' },
+    { re: /^(TJA1050|MCP2551)/i, alts: ['SIT1050T', 'TJA1050T'], note: '5V CAN 收发器平替：核对 SOP-8 引脚、终端电阻与波特率' },
+    { re: /^SN65HVD230/i, alts: ['SIT65HVD230'], note: '3.3V CAN 收发器平替：核对 SOP-8 引脚与低功耗/斜率控制模式' },
+    { re: /^STM32F103C8T6/i, alts: ['GD32F103C8T6', 'APM32F103CBT6'], crossPkg: true, note: '国产 Cortex-M3 替代候选：虽多为 LQFP-48，但主频/ADC/Flash/调试兼容性需固件实测，不可盲换' },
+    { re: /^LM2596/i, alts: ['LM2596S-5.0', 'XL1509-5.0E1'], note: '降压 DCDC 核验基础库同封装版本；跨型号需复核频率与电感/续流管' },
+  ];
+
+  function normalizePkg(fp) {
+    const s = String(fp || '').toUpperCase().replace(/\s+/g, '');
+    if (!s) return '';
+    let m = s.match(/(?:^|[_-])(0201|0402|0603|0805|1206|1210|2512)(?:$|[_-])/);
+    if (m) return m[1];
+    m = s.match(/[RCLD](0201|0402|0603|0805|1206|1210|2512)(?:$|[_-])/);
+    if (m) return m[1];
+    if (/SOT[-_]?223/.test(s)) return 'SOT-223';
+    if (/SOT[-_]?23[-_]?5/.test(s)) return 'SOT-23-5';
+    if (/SOT[-_]?23[-_]?6/.test(s)) return 'SOT-23-6';
+    if (/SOT[-_]?23/.test(s)) return 'SOT-23';
+    if (/SOT[-_]?89/.test(s)) return 'SOT-89';
+    if (/(SOP|SOIC)[-_]?16/.test(s)) return 'SOP-16';
+    if (/(SOP|SOIC)[-_]?8/.test(s)) return 'SOP-8';
+    if (/TSSOP[-_]?20/.test(s)) return 'TSSOP-20';
+    if (/LQFP[-_]?48/.test(s)) return 'LQFP-48';
+    if (/LQFP[-_]?64/.test(s)) return 'LQFP-64';
+    if (/LQFP[-_]?100/.test(s)) return 'LQFP-100';
+    if (/SMA|DO[-_]?214AC/.test(s)) return 'SMA';
+    if (/SMB|DO[-_]?214AA/.test(s)) return 'SMB';
+    return s.split('_')[0];
+  }
+
+  function devMeta(dev) {
+    if (!dev || typeof dev !== 'object') return null;
+    const op = dev.otherProperty || {};
+    const sup = String(dev.supplierId || op['Supplier Part'] || '').trim();
+    const clsRaw = String(op['JLCPCB Part Class'] || '').toLowerCase();
+    const partClass = /basic|基础/.test(clsRaw) ? 'basic' : (/extended|扩展/.test(clsRaw) ? 'extended' : 'unknown');
+    const fpRaw = dev.footprintName || (dev.footprint && dev.footprint.name) || op['Supplier Footprint'] || '';
+    const mpn = String(dev.manufacturerId || op['Manufacturer Part'] || dev.name || '').trim();
+    const mfr = String(dev.manufacturer || op['Manufacturer'] || '').trim();
+    const val = String(op.Value || op.value || '').trim();
+    const ds = String(op.Datasheet || '').trim();
+    const desc = String(dev.description || op.Description || '').trim();
+    return {
+      uuid: dev.uuid || '',
+      libraryUuid: dev.libraryUuid || '',
+      name: String(dev.name || mpn || ''),
+      supplierId: sup,
+      partClass,
+      partClassLabel: partClass === 'basic' ? '基础库' : (partClass === 'extended' ? '扩展库' : '库类型未知'),
+      footprint: fpRaw,
+      pkg: normalizePkg(fpRaw),
+      mpn,
+      mfr,
+      value: val,
+      datasheet: ds,
+      description: desc.slice(0, 90),
+    };
+  }
+
+  async function scanBomCostDown(board, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !api.lib_Device) throw new Error('当前环境未检测到嘉立创器件库 API（eda.lib_Device）。');
+    const comps = ((board && board.components) || []).filter((c) => {
+      const des = String(c.designator || '').trim();
+      if (!des || /^(MH|H|MNT|FID|TP|HOLE|MARK)\d*$/i.test(des)) return false;
+      return true;
+    });
+    const groups = new Map();
+    for (const c of comps) {
+      const pkg = normalizePkg(c.footprint);
+      const rawKey = (c.supplierId || c.mpn || c.name || c.value || c.designator).trim();
+      const gKey = `${rawKey.toUpperCase()}|${pkg}`;
+      if (!groups.has(gKey)) {
+        groups.set(gKey, {
+          key: gKey,
+          sample: c,
+          designators: [],
+          compIds: [],
+          pkg,
+          supplierId: String(c.supplierId || '').trim().toUpperCase(),
+          mpn: String(c.mpn || '').trim(),
+          name: String(c.name || '').trim(),
+          value: String(c.value || '').trim(),
+          role: c.role || inferRole(c),
+        });
+      }
+      const g = groups.get(gKey);
+      g.designators.push(c.designator);
+      if (c.id) g.compIds.push(c.id);
+    }
+
+    const list = Array.from(groups.values()).slice(0, 25);
+    const items = [];
+    let basicCount = 0, extendedCount = 0, notFoundCount = 0, dropInCount = 0, reviewAltCount = 0;
+
+    const lookupByC = async (code) => {
+      if (!/^C\d+$/i.test(code)) return null;
+      try {
+        if (api.lib_Device.searchByProperties) {
+          const r = await api.lib_Device.searchByProperties({ supplierId: code }, undefined, undefined, undefined, 2, 1);
+          if (Array.isArray(r) && r.length) return devMeta(r[0]);
+        }
+      } catch (_) {}
+      try {
+        if (api.lib_Device.getByLcscIds) {
+          const r = await api.lib_Device.getByLcscIds(code);
+          const first = Array.isArray(r) ? r[0] : (r && typeof r === 'object' ? (r[code] || Object.values(r)[0]) : null);
+          if (first) return devMeta(first);
+        }
+      } catch (_) {}
+      return null;
+    };
+
+    const searchDevs = async (kw, pageSize) => {
+      if (!kw || !api.lib_Device.search) return [];
+      try {
+        const r = await api.lib_Device.search(kw, undefined, undefined, undefined, pageSize || 8, 1);
+        return Array.isArray(r) ? r.map(devMeta).filter(Boolean) : [];
+      } catch (_) {
+        return [];
+      }
+    };
+
+    for (const g of list) {
+      let cur = null;
+      if (g.supplierId) cur = await lookupByC(g.supplierId);
+      if (!cur && (g.mpn || g.name)) {
+        const hits = await searchDevs(g.mpn || g.name, 4);
+        cur = hits.find((h) => (g.mpn && h.mpn.toUpperCase() === g.mpn.toUpperCase()) || (g.pkg && h.pkg === g.pkg)) || hits[0] || null;
+      }
+
+      if (!cur) notFoundCount++;
+      else if (cur.partClass === 'basic') basicCount++;
+      else if (cur.partClass === 'extended') extendedCount++;
+
+      const probeText = `${g.mpn} ${g.name} ${cur ? cur.mpn : ''}`.trim();
+      const catHit = BOM_ALT_CATALOG.find((e) => e.re.test(probeText));
+      let status = 'extended_no_alt';
+      let note = '';
+      let swapCand = null;
+      const advisoryAlts = [];
+
+      if (cur && cur.partClass === 'basic') {
+        status = 'basic_ok';
+        note = '已是嘉立创基础库，无 SMT 换料费。';
+      } else {
+        // 1. 先搜同封装、同规格的立创基础库直替（仅限 Basic Part 且封装严格一致！）
+        const searchTerms = [];
+        if (g.role === 'resistor' || g.role === 'capacitor') {
+          const val = g.value || (cur && cur.value) || g.name;
+          if (val && g.pkg) searchTerms.push(`${val} ${g.pkg}`);
+        } else if (catHit && !catHit.crossPkg) {
+          for (const a of catHit.alts) searchTerms.push(a);
+        } else if (g.mpn || (cur && cur.mpn)) {
+          searchTerms.push(g.mpn || cur.mpn);
+        }
+        for (const term of searchTerms.slice(0, 2)) {
+          const cands = await searchDevs(term, 10);
+          const pick = cands.find((d) =>
+            d.partClass === 'basic' &&
+            d.supplierId &&
+            (!cur || d.supplierId !== cur.supplierId) &&
+            (!g.pkg || d.pkg === g.pkg)
+          );
+          if (pick) {
+            swapCand = pick;
+            break;
+          }
+        }
+        // 2. 再查跨系列/跨封装平替建议（只展示、绝不盲换）
+        if (catHit && catHit.crossPkg) {
+          for (const a of catHit.alts.slice(0, 2)) {
+            const hits = await searchDevs(a, 5);
+            const best = hits.find((h) => h.partClass === 'basic' && h.supplierId) || hits.find((h) => h.supplierId) || null;
+            if (best) advisoryAlts.push(best);
+          }
+        }
+        if (swapCand) {
+          status = 'drop_in_basic';
+          dropInCount++;
+          note = (catHit && catHit.note) || `已找到立创基础库同封装（${swapCand.pkg || g.pkg}）候选，可一键试换（核对耐压/精度/电流）。`;
+        } else if (advisoryAlts.length) {
+          status = 'review_alt';
+          reviewAltCount++;
+          note = catHit.note;
+        } else if (!cur) {
+          status = 'not_found';
+          note = '未在立创系统库检索到此料号（可能是 AI 编造编号/无 C 编号/本地库器件），打板前请人工核实！';
+        } else {
+          status = 'extended_no_alt';
+          note = '当前为扩展库，暂未自动命中同封装基础库平替（SMT 换料费与实时库存请以立创下单页为准）。';
+        }
+      }
+
+      items.push({
+        key: g.key,
+        designators: g.designators,
+        compIds: g.compIds,
+        qty: g.designators.length,
+        pkg: g.pkg || (cur && cur.pkg) || '',
+        displayName: g.mpn || g.name || g.value || g.designators[0],
+        currentSupplierId: g.supplierId || (cur && cur.supplierId) || '',
+        current: cur,
+        status,
+        note,
+        swapCandidate: swapCand,
+        advisoryAlts,
+      });
+    }
+
+    const order = { drop_in_basic: 0, not_found: 1, review_alt: 2, extended_no_alt: 3, basic_ok: 4 };
+    items.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+
+    return {
+      totalGroups: items.length,
+      truncatedGroups: Math.max(0, groups.size - list.length),
+      basicCount,
+      extendedCount,
+      notFoundCount,
+      dropInCount,
+      reviewAltCount,
+      estFeeSavedNote: dropInCount > 0
+        ? `按嘉立创 SMT 换料费参考口径，替换掉这 ${dropInCount} 种扩展库/未入库物料约省 ¥${dropInCount * 20} 换料费（不含芯片差价，实时单价与库存请以立创商城下单页为准）。`
+        : '实时单价、库存与最终 SMT 换料费请以嘉立创下单页为准（插件绝不编造价格）。',
+      items,
+    };
+  }
+
+  async function applyBomSwapPreview(item, candidate, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !api.pcb_PrimitiveComponent || !api.pcb_PrimitiveComponent.modify || !api.pcb_PrimitiveComponent.get) {
+      throw new Error('当前嘉立创版本未开放修改器件属性 API。');
+    }
+    if (!item || item.status !== 'drop_in_basic' || !candidate || !candidate.supplierId) {
+      throw new Error('仅允许对「同封装 + 已命中立创基础库」的平替执行一键试换；跨封装方案请改原理图/PCB。');
+    }
+    const tx = { swappedComps: [], actions: [], skipped: [] };
+    for (const cid of (item.compIds || [])) {
+      const raw = await api.pcb_PrimitiveComponent.get(cid);
+      if (!raw) continue;
+      const wasLocked = safeGet(raw, 'getState_PrimitiveLock', 'primitiveLock') === true;
+      const fromSupplierId = String(safeGet(raw, 'getState_SupplierId', 'supplierId') || '');
+      const fromMpn = String(safeGet(raw, 'getState_ManufacturerId', 'manufacturerId') || '');
+      const fromMfr = String(safeGet(raw, 'getState_Manufacturer', 'manufacturer') || '');
+      const fromName = String(safeGet(raw, 'getState_Name', 'name') || '');
+      const fromOther = Object.assign({}, safeGet(raw, 'getState_OtherProperty', 'otherProperty') || {});
+      if (wasLocked) {
+        try { await api.pcb_PrimitiveComponent.modify(cid, { primitiveLock: false }); } catch (_) {}
+      }
+      const nextOther = Object.assign({}, fromOther, {
+        'Supplier Part': candidate.supplierId,
+        'JLCPCB Part Class': 'Basic Part',
+      });
+      if (candidate.datasheet) nextOther.Datasheet = candidate.datasheet;
+      await api.pcb_PrimitiveComponent.modify(cid, {
+        supplierId: candidate.supplierId,
+        manufacturerId: candidate.mpn || fromMpn,
+        manufacturer: candidate.mfr || fromMfr,
+        name: candidate.value || candidate.mpn || fromName,
+        otherProperty: nextOther,
+      });
+      if (wasLocked) {
+        try { await api.pcb_PrimitiveComponent.modify(cid, { primitiveLock: true }); } catch (_) {}
+      }
+      tx.swappedComps.push({ id: cid, fromSupplierId, fromMpn, fromMfr, fromName, fromOther, wasLocked });
+    }
+    if (tx.swappedComps.length) {
+      tx.actions.push(`[已试换基础库] ${item.designators.join(', ')} → ${candidate.supplierId} (${candidate.mpn || candidate.name}，${candidate.pkg || item.pkg})（请同步核对原理图位号与耐压/精度）`);
+    }
+    return tx;
+  }
+
+  async function rollbackBomSwap(tx, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !tx || !tx.swappedComps || !api.pcb_PrimitiveComponent || !api.pcb_PrimitiveComponent.modify) return { restored: 0 };
+    for (const s of tx.swappedComps) {
+      try {
+        if (s.wasLocked) await api.pcb_PrimitiveComponent.modify(s.id, { primitiveLock: false });
+        await api.pcb_PrimitiveComponent.modify(s.id, {
+          supplierId: s.fromSupplierId,
+          manufacturerId: s.fromMpn,
+          manufacturer: s.fromMfr,
+          name: s.fromName,
+          otherProperty: s.fromOther,
+        });
+        if (s.wasLocked) await api.pcb_PrimitiveComponent.modify(s.id, { primitiveLock: true });
+      } catch (_) {}
+    }
+    return { restored: tx.swappedComps.length };
+  }
+
   function roundRect(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y);
@@ -2841,6 +3141,10 @@
     placeDecouplingCapPreview,
     rollbackPreviewFixes,
     commitPreviewFixes,
+    normalizePkg,
+    scanBomCostDown,
+    applyBomSwapPreview,
+    rollbackBomSwap,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

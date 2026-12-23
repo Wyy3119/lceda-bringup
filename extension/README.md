@@ -6,7 +6,7 @@
 
 1. 打开 **嘉立创 EDA 专业版**（支持 `V2.2 / V3.x / V4.1+` 客户端或网页版）；
 2. 顶部菜单点击 **设置 → 扩展 → 扩展管理器 → 导入扩展**；
-3. 选择本仓库构建产物 `extension/dist/lceda-bringup-mirror_v0.15.0.eext` 并启用；
+3. 选择本仓库构建产物 `extension/dist/lceda-bringup-mirror_v0.16.0.eext` 并启用；
 4. 打开任意 PCB 文档，点击顶部菜单 **「照妖镜」→「一键打样前体检」**。
 
 ## 核心功能
@@ -25,4 +25,4 @@
 python extension/build_eext.py
 ```
 
-输出文件：`extension/dist/lceda-bringup-mirror_v0.15.0.eext`。
+输出文件：`extension/dist/lceda-bringup-mirror_v0.16.0.eext`。

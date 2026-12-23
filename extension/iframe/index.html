@@ -188,8 +188,9 @@
     </div>
     <div class="actions">
       <button class="primary" id="btnScan">体检</button>
-      <button id="btnAutoFix" title="在画布上试修可安全操作（补 GND 孔 / 试挪过远电容 / 重建覆铜），不自动保存，支持审核后保存或一键回退">试修</button>
-      <button id="btnAiFix" title="生成结构化提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">AI 修复</button>
+      <button id="btnAutoFix" title="在画布上试修可安全操作（补 GND 孔 / 电源加粗 / 蛇形预检 / 重建覆铜），支持审核后保存或一键回退">试修</button>
+      <button id="btnBom" title="直连嘉立创系统库识别基础库/扩展库/未入库物料，查找同封装低成本平替（零假价格）">降本</button>
+      <button id="btnAiFix" title="生成含真实 ID 与 DRC 自动回滚脚本的提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">AI 修复</button>
       <button id="btnClear">清高亮</button>
       <button id="btnCard">体检卡</button>
       <button id="btnMd">报告</button>
@@ -212,6 +213,8 @@
   let lastResult = null;
   let lastBoard = null;
   let pendingTx = null;
+  let bomReport = null;
+  let pendingBomTx = null;
   let activeFilter = 'ALL';
 
   function esc(s) {
@@ -428,7 +431,107 @@
     }
   }
 
+  function renderBomView() {
+    if (!bomReport) return;
+    const b = bomReport;
+    const clsMap = {
+      drop_in_basic: ['P1', '可换基础库', '#059669', '#ECFDF5'],
+      not_found: ['P0', '未入库', '#DC2626', '#FEF2F2'],
+      review_alt: ['P1', '平替需改板', '#D97706', '#FFFBEB'],
+      extended_no_alt: ['INFO', '扩展库', '#475569', '#F1F5F9'],
+      basic_ok: ['INFO', '基础库 ✅', '#059669', '#ECFDF5'],
+    };
+    let barHtml = '';
+    if (pendingBomTx) {
+      barHtml = `<div class="review-bar">
+        <div class="rb-hd">💰 基础库属性试换预览中（尚未保存）</div>
+        <ul>${pendingBomTx.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
+        <div class="rb-btns">
+          <button class="save-btn" id="btnCommitBom">✅ 确认保存</button>
+          <button class="rollback-btn" id="btnRollbackBom">↩️ 一键回退</button>
+        </div>
+      </div>`;
+    }
+    const cards = b.items.map((it, idx) => {
+      const [, badgeTxt, fg, bg] = clsMap[it.status] || ['INFO', it.status, '#475569', '#F1F5F9'];
+      const curTxt = it.current
+        ? `${it.current.supplierId || '无C号'} · ${it.current.partClassLabel}${it.current.mfr ? ' · ' + it.current.mfr : ''}`
+        : (it.currentSupplierId ? `${it.currentSupplierId} · 未命中` : '缺立创 C 编号');
+      let altHtml = '';
+      if (it.swapCandidate) {
+        const sc = it.swapCandidate;
+        const ds = sc.datasheet ? ` · <a href="${esc(sc.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
+        altHtml = `<div class="row"><b>推荐直替：</b><span style="color:#059669;font-weight:700">${esc(sc.supplierId)}</span> ${esc(sc.mpn)}（${esc(sc.pkg || it.pkg)} · 基础库${sc.mfr ? ' · ' + esc(sc.mfr) : ''}）${ds}</div>
+          <div style="margin-top:6px"><button class="save-btn btn-swap-bom" data-idx="${idx}">⚡ 试换基础库（同封装）</button></div>`;
+      } else if (it.advisoryAlts && it.advisoryAlts.length) {
+        altHtml = it.advisoryAlts.map((a) => {
+          const ds = a.datasheet ? ` · <a href="${esc(a.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
+          return `<div class="row"><b>参考平替：</b>${esc(a.supplierId)} ${esc(a.mpn)}（${esc(a.pkg)} · ${esc(a.partClassLabel)}）${ds}</div>`;
+        }).join('');
+      }
+      return `<div class="card ${it.status === 'not_found' ? 'P0' : (it.status === 'drop_in_basic' || it.status === 'review_alt' ? 'P1' : 'INFO')}" style="cursor:default">
+        <div class="card-hd">
+          <span class="badge" style="background:${bg};color:${fg};border:1px solid ${fg}44">${esc(badgeTxt)}</span>
+          <span class="rule">${esc(it.pkg || '封装未知')} ×${it.qty}</span>
+          <span class="title">${esc(it.displayName)}</span>
+        </div>
+        <div class="row"><b>位号：</b>${esc(it.designators.slice(0, 10).join(', '))}${it.designators.length > 10 ? ' …' : ''}</div>
+        <div class="row"><b>当前料：</b>${esc(curTxt)}</div>
+        <div class="row"><b>说明：</b>${esc(it.note)}</div>
+        ${altHtml}
+      </div>`;
+    }).join('');
+    app.innerHTML = `${barHtml}
+      <div class="contrast" style="grid-template-columns:repeat(4,1fr)">
+        <div class="kpi"><div class="lbl">基础库</div><div class="val" style="color:#059669;font-size:20px">${b.basicCount}</div></div>
+        <div class="kpi"><div class="lbl">扩展库</div><div class="val" style="color:#D97706;font-size:20px">${b.extendedCount}</div></div>
+        <div class="kpi"><div class="lbl">未命中</div><div class="val" style="color:#DC2626;font-size:20px">${b.notFoundCount}</div></div>
+        <div class="kpi"><div class="lbl">可直替</div><div class="val" style="color:#2563EB;font-size:20px">${b.dropInCount}</div></div>
+      </div>
+      <div class="punch" style="gap:8px">
+        <span style="font-size:11px">${esc(b.estFeeSavedNote)}</span>
+        <button id="btnBackAudit" style="background:#fff;color:#0F172A">返回体检</button>
+      </div>
+      <div class="list">${cards}</div>
+      ${b.truncatedGroups ? `<div class="foot">本次优先核验前 ${b.totalGroups} 种物料，另有 ${b.truncatedGroups} 种未展开。</div>` : ''}
+      <div class="foot">数据实时来自嘉立创系统库 · 绝不编造单价/库存 · v${esc(M.VERSION)}</div>`;
+    const back = document.getElementById('btnBackAudit');
+    if (back) back.addEventListener('click', () => render());
+    const cb = document.getElementById('btnCommitBom');
+    if (cb) cb.addEventListener('click', async () => { await M.commitPreviewFixes(); pendingBomTx = null; await runBomScan(); });
+    const rb = document.getElementById('btnRollbackBom');
+    if (rb) rb.addEventListener('click', async () => { await M.rollbackBomSwap(pendingBomTx); pendingBomTx = null; await runBomScan(); });
+    app.querySelectorAll('.btn-swap-bom').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (pendingBomTx) return;
+        const it = b.items[Number(btn.getAttribute('data-idx'))];
+        if (!it || !it.swapCandidate) return;
+        try {
+          pendingBomTx = await M.applyBomSwapPreview(it, it.swapCandidate);
+          renderBomView();
+        } catch (err) {
+          app.innerHTML = `<div class="status" style="color:#DC2626">试换失败：${esc(err && err.message ? err.message : String(err))}</div>`;
+        }
+      });
+    });
+  }
+
+  async function runBomScan() {
+    if (!lastBoard) await scan();
+    if (!lastBoard) return;
+    app.innerHTML = '<div class="status">正在直连嘉立创系统库核验基础库 / 扩展库 / 未入库物料并查找低成本平替…</div>';
+    try {
+      bomReport = await M.scanBomCostDown(lastBoard);
+      renderBomView();
+    } catch (err) {
+      app.innerHTML = `<div class="status" style="color:#DC2626">BOM 降本扫描失败：${esc(err && err.message ? err.message : String(err))}<br/><br/><button id="btnRetryBack">返回体检</button></div>`;
+      const b = document.getElementById('btnRetryBack');
+      if (b) b.addEventListener('click', render);
+    }
+  }
+
   document.getElementById('btnScan').addEventListener('click', scan);
+  document.getElementById('btnBom').addEventListener('click', runBomScan);
   document.getElementById('btnAutoFix').addEventListener('click', async () => {
     if (!lastResult || !lastBoard) return;
     if (pendingTx) {
