@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.13.0';
+  const VERSION = '0.14.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -1142,9 +1142,10 @@
       const cx = round2((item.reg.bbox[0] + item.reg.bbox[2]) / 2);
       const cy = round2((item.reg.bbox[1] + item.reg.bbox[3]) / 2);
       const key = `${Math.round(cx * 2)}:${Math.round(cy * 2)}`;
-      if (!islandGroups.has(key)) islandGroups.set(key, { cx, cy, layers: new Set(), maxArea: 0, net: item.reg.net });
+      if (!islandGroups.has(key)) islandGroups.set(key, { cx, cy, layers: new Set(), regs: [], maxArea: 0, net: item.reg.net });
       const g = islandGroups.get(key);
       g.layers.add(`L${item.reg.layer}`);
+      g.regs.push(item.reg);
       if (item.area > g.maxArea) g.maxArea = item.area;
     }
     for (const g of Array.from(islandGroups.values()).slice(0, 4)) {
@@ -1162,6 +1163,7 @@
         impact: '未接地的孤岛铜皮无法屏蔽干扰，反而在高频下起寄生天线/耦合片作用，容易拉差 EMC。',
         fix: `先确认 (${g.cx}, ${g.cy}) mm 处是否为安装孔隔离环/非电气区；如属普通碎铜请打 GND 缝合过孔或开启「删除孤岛」。`,
       });
+      Object.defineProperty(findings[findings.length - 1], '_islandRegs', { value: g.regs, enumerable: false });
     }
 
     // 14. DFT-01: 电源轨缺少专用测试点（Info 提示）
@@ -1516,7 +1518,7 @@
             let detail = '';
             try {
               const first = grp && grp.list && grp.list[0] && grp.list[0].list && grp.list[0].list[0];
-              if (first && first.explanation && first.explanation.str) detail = ` — ${String(first.explanation.str).slice(0, 80)}`;
+              if (first && first.explanation && first.explanation.str) detail = ` — ${formatDrcExplanation(first.explanation)}`;
             } catch (_) {}
             summaries.push(`${gName} (${c})${detail}`);
           }
@@ -1734,7 +1736,7 @@
     const comps = board.components || [];
     const traces = board.traces || [];
     const bb = board.outlineBbox;
-    const angles = 12;
+    const angles = minClearMm < 0.7 ? 24 : 12;
     const out = [];
     const seen = new Set();
     const cap = maxCount || 8;
@@ -1798,6 +1800,16 @@
     return list.length ? list[0] : null;
   }
 
+  function formatDrcExplanation(expl) {
+    if (!expl || !expl.str) return '';
+    let s = String(expl.str);
+    const p = expl.param || expl.params || null;
+    if (p && typeof p === 'object') {
+      s = s.replace(/\{([^}]+)\}/g, (m, k) => (p[k] != null ? String(p[k]) : m));
+    }
+    return s.slice(0, 90);
+  }
+
   function summarizeDrcRaw(res) {
     if (Array.isArray(res)) {
       let totalCount = 0;
@@ -1809,7 +1821,7 @@
         let detail = '';
         try {
           const first = grp && grp.list && grp.list[0] && grp.list[0].list && grp.list[0].list[0];
-          if (first && first.explanation && first.explanation.str) detail = ` — ${String(first.explanation.str).slice(0, 80)}`;
+          if (first && first.explanation && first.explanation.str) detail = ` — ${formatDrcExplanation(first.explanation)}`;
         } catch (_) {}
         summaries.push(`${gName} (${c})${detail}`);
       }
@@ -1862,6 +1874,11 @@
         } catch (_) {}
       }
     }
+    if (group.modifiedLines && group.modifiedLines.length && api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.modify) {
+      for (const ml of group.modifiedLines) {
+        try { await api.pcb_PrimitiveLine.modify(ml.id, { lineWidth: ml.fromWidthMil }); } catch (_) {}
+      }
+    }
     if (group.modifiedPours && group.modifiedPours.length && api.pcb_PrimitivePour && api.pcb_PrimitivePour.modify) {
       for (const mp of group.modifiedPours) {
         try { await api.pcb_PrimitivePour.modify(mp.id, { preserveSilos: mp.fromPreserveSilos }); } catch (_) {}
@@ -1884,6 +1901,7 @@
       deletedLines: [],
       movedComponents: [],
       modifiedPours: [],
+      modifiedLines: [],
       rebuiltPours: false,
       actions: [],
       skipped: [],
@@ -1895,16 +1913,16 @@
 
     const findings = (result && result.findings) || [];
 
-    // 1. HS-02: 多候选避障扫描补 GND 回流过孔（最多试 6 点，实时 DRC 门禁）
+    // 1. HS-02: 多候选避障扫描补 GND 回流过孔（密排/4层板放宽至 0.42 mm × 24 角 + 0.30/0.55 mm 经济工艺过孔，实时 DRC 门禁）
     const hs02 = findings.filter((f) => f.ruleId === 'HS-02' && f.locationMm).slice(0, 6);
     if (hs02.length && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
       for (const f of hs02) {
         const [vx, vy] = f.locationMm;
-        const spots = findSafeSpotsNear(vx, vy, [1.1, 1.4, 1.8, 2.2], board, 0.55, null, 6);
+        const spots = findSafeSpotsNear(vx, vy, [0.85, 1.15, 1.5, 1.9, 2.35], board, 0.42, null, 8);
         let solved = false;
         for (const spot of spots) {
           try {
-            const via = await api.pcb_PrimitiveVia.create('GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
+            const via = await api.pcb_PrimitiveVia.create('GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
             const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
             if (!vid) continue;
             const chk = await checkDrcCount(api);
@@ -1924,7 +1942,48 @@
       }
     }
 
-    // 1.5 POUR-02: 双策略协调（策略 A 官方删除孤岛 preserveSilos:false + 重建覆铜 → 策略 B 多点避障补 GND 孔）
+    // 1.2 HS-08: 主电源干路过细 (<0.25 mm) 逐段渐进安全加粗（0.50 → 0.40 → 0.30 → 0.26 mm，每段 DRC 门禁）
+    const hs08Thin = findings.filter((f) => f.ruleId === 'HS-08' && f.category === 'power' && f.nets && f.nets.length);
+    if (hs08Thin.length && api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.modify) {
+      const targetNets = new Set(hs08Thin.map((f) => f.nets[0]));
+      for (const pNet of targetNets) {
+        const thinSegs = (board.traces || []).filter((t) => t.id && !t.isArc && t.net === pNet && t.w > 0 && t.w < 0.25 && dist(t.x1, t.y1, t.x2, t.y2) >= 2.0).slice(0, 40);
+        let widenedCount = 0;
+        let maxNewW = 0;
+        let blockedCount = 0;
+        for (const seg of thinSegs) {
+          const origWMil = seg.w / MIL_TO_MM;
+          let segDone = false;
+          for (const targetMm of [0.50, 0.40, 0.30, 0.26]) {
+            if (targetMm <= seg.w + 0.01) continue;
+            try {
+              await api.pcb_PrimitiveLine.modify(seg.id, { lineWidth: targetMm / MIL_TO_MM });
+              const chk = await checkDrcCount(api);
+              if (chk && currDrcCount != null && chk.count > currDrcCount) {
+                await api.pcb_PrimitiveLine.modify(seg.id, { lineWidth: origWMil });
+                continue;
+              }
+              if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+              tx.modifiedLines.push({ id: seg.id, net: pNet, fromWidthMil: origWMil, toWidthMm: targetMm });
+              widenedCount++;
+              if (targetMm > maxNewW) maxNewW = targetMm;
+              segDone = true;
+              break;
+            } catch (_) {
+              try { await api.pcb_PrimitiveLine.modify(seg.id, { lineWidth: origWMil }); } catch (_) {}
+            }
+          }
+          if (!segDone) blockedCount++;
+        }
+        if (widenedCount > 0) {
+          tx.actions.push(`[策略: 电源加粗] ${pNet} 共 ${widenedCount}/${thinSegs.length} 段过细干路已安全加粗至最高 ${maxNewW.toFixed(2)} mm（未恶化 DRC${blockedCount ? `，${blockedCount} 段受间距限制保留` : ''}）`);
+        } else if (thinSegs.length) {
+          tx.skipped.push(`HS-08 ${pNet}：${thinSegs.length} 段过细干路加粗至 ≥0.26 mm 均触发间距冲突，已保留原宽`);
+        }
+      }
+    }
+
+    // 1.5 POUR-02: 双策略协调（策略 A 官方删除孤岛 preserveSilos:false → 策略 B 岛内轮廓命中多点补 GND 孔）
     const pour02 = findings.filter((f) => f.ruleId === 'POUR-02' && f.locationMm).slice(0, 4);
     if (pour02.length) {
       let islandFixedByPour = false;
@@ -1965,27 +2024,67 @@
       if (!islandFixedByPour && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
         for (const f of pour02) {
           const [px, py] = f.locationMm;
-          const spots = findSafeSpotsNear(px, py, [0.0, 0.8, 1.5, 2.2, 3.0], board, 0.55, null, 6);
-          let solved = false;
-          for (const spot of spots) {
-            try {
-              const via = await api.pcb_PrimitiveVia.create('GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
-              const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
-              if (!vid) continue;
-              const chk = await checkDrcCount(api);
-              if (chk && currDrcCount != null && chk.count > currDrcCount) {
-                if (api.pcb_PrimitiveVia.delete) await api.pcb_PrimitiveVia.delete([vid]);
-                tx.attempts.push(`POUR-02 [策略B 补孔] @ (${spot[0]}, ${spot[1]}): DRC ${currDrcCount}→${chk.count} 回退`);
-                continue;
+          const regs = Array.isArray(f._islandRegs) ? f._islandRegs : [];
+          let remaining = regs.slice();
+          const rawSpots = findSafeSpotsNear(px, py, [0.0, 0.6, 1.1, 1.6, 2.2, 2.9, 3.6], board, 0.42, null, 180);
+          let placedForIsland = 0;
+          if (remaining.length) {
+            const triedKey = new Set();
+            for (let pass = 0; pass < 3 && remaining.length > 0; pass++) {
+              // 优先选择能同时落在最多未接地层孤岛轮廓内的点（一次补孔消除多层孤岛）
+              const ranked = rawSpots
+                .filter((s) => !triedKey.has(`${s[0]}:${s[1]}`))
+                .map((s) => ({ s, hits: remaining.filter((rg) => pointInRegion(s[0], s[1], rg)) }))
+                .filter((x) => x.hits.length > 0)
+                .sort((a, b) => b.hits.length - a.hits.length);
+              if (!ranked.length) break;
+              let hitAny = false;
+              for (const cand of ranked.slice(0, 6)) {
+                triedKey.add(`${cand.s[0]}:${cand.s[1]}`);
+                try {
+                  const via = await api.pcb_PrimitiveVia.create('GND', cand.s[0] / MIL_TO_MM, cand.s[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
+                  const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
+                  if (!vid) continue;
+                  const chk = await checkDrcCount(api);
+                  if (chk && currDrcCount != null && chk.count > currDrcCount) {
+                    if (api.pcb_PrimitiveVia.delete) await api.pcb_PrimitiveVia.delete([vid]);
+                    tx.attempts.push(`POUR-02 [策略B 岛内补孔] @ (${cand.s[0]}, ${cand.s[1]}): DRC ${currDrcCount}→${chk.count} 回退`);
+                    continue;
+                  }
+                  if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+                  tx.createdViaIds.push(vid);
+                  placedForIsland++;
+                  const hitSet = new Set(cand.hits);
+                  remaining = remaining.filter((rg) => !hitSet.has(rg));
+                  const lNames = Array.from(new Set(cand.hits.map((rg) => `L${rg.layer}`))).sort().join('/');
+                  tx.actions.push(`[策略B: 岛内补孔] ${lNames} 孤岛补 GND 缝合孔 @ (${cand.s[0]}, ${cand.s[1]}) mm`);
+                  hitAny = true;
+                  break;
+                } catch (_) {}
               }
-              if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
-              tx.createdViaIds.push(vid);
-              tx.actions.push(`[策略B: 避障补孔] 孤岛补 GND 缝合孔 @ (${spot[0]}, ${spot[1]}) mm`);
-              solved = true;
-              break;
-            } catch (_) {}
+              if (!hitAny) break;
+            }
+          } else {
+            for (const spot of rawSpots.slice(0, 6)) {
+              try {
+                const via = await api.pcb_PrimitiveVia.create('GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
+                const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
+                if (!vid) continue;
+                const chk = await checkDrcCount(api);
+                if (chk && currDrcCount != null && chk.count > currDrcCount) {
+                  if (api.pcb_PrimitiveVia.delete) await api.pcb_PrimitiveVia.delete([vid]);
+                  tx.attempts.push(`POUR-02 [策略B 补孔] @ (${spot[0]}, ${spot[1]}): DRC ${currDrcCount}→${chk.count} 回退`);
+                  continue;
+                }
+                if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+                tx.createdViaIds.push(vid);
+                tx.actions.push(`[策略B: 避障补孔] 孤岛补 GND 缝合孔 @ (${spot[0]}, ${spot[1]}) mm`);
+                placedForIsland++;
+                break;
+              } catch (_) {}
+            }
           }
-          if (!solved) tx.skipped.push(`POUR-02 ${f.target}：策略A与B（${spots.length}个候选点）均未通过 DRC，请核查是否为安装孔隔离环`);
+          if (!placedForIsland) tx.skipped.push(`POUR-02 ${f.target}：策略A与B（${rawSpots.length}个候选点）均未通过 DRC，请核查是否为非电气隔离区`);
         }
       }
     }
@@ -2037,13 +2136,19 @@
           for (const spot of spots) {
             if (tries >= 6 || layerTries >= 3) break;
             const angDeg = Math.round(((Math.atan2(dy - spot[1], dx - spot[0]) * 180) / Math.PI + 360) % 360 / 90) * 90 % 360;
-            // 同层预检直线或 L 型正交走线净空，明显撞线时跳过以免无谓改动画布
-            const preSegs = (candLayer === targetDestLayer && (board.traces || []).length)
-              ? buildCapRouteOptions(spot[0], spot[1], dx, dy, candLayer, pwrNet, board, f.capDes)
-              : null;
-            if (candLayer === targetDestLayer && (board.traces || []).length && !preSegs) {
-              skippedPre++;
-              continue;
+            // 同层与异层（L2 换背面）均做几何净空预检，避免无谓改动导致 DRC 反复震荡
+            if ((board.traces || []).length) {
+              if (candLayer === targetDestLayer) {
+                const preSegs = buildCapRouteOptions(spot[0], spot[1], dx, dy, candLayer, pwrNet, board, f.capDes);
+                if (!preSegs) { skippedPre++; continue; }
+              } else {
+                const vSpots = findSafeSpotsNear(spot[0], spot[1], [0.8, 1.2, 1.6], board, 0.42, f.capDes, 2, candLayer);
+                const hasCleanFlip = vSpots.some((vpt) =>
+                  buildCapRouteOptions(spot[0], spot[1], vpt[0], vpt[1], candLayer, pwrNet, board, f.capDes) &&
+                  buildCapRouteOptions(vpt[0], vpt[1], dx, dy, targetDestLayer, pwrNet, board, f.capDes)
+                );
+                if (!hasCleanFlip) { skippedPre++; continue; }
+              }
             }
             tries++;
             layerTries++;
@@ -2203,18 +2308,19 @@
     return Boolean(await api.pcb_Document.save());
   }
 
-  function renderAiFixPrompt(result) {
+  function renderAiFixPrompt(result, board) {
     const actionable = (result.findings || []).filter((f) => f.severity === 'P0' || f.severity === 'P1');
     const lines = [
-      `你是资深硬件/PCB 工程师，请协助修复嘉立创 EDA 专业版工程 **${result.boardName}** 的下单前体检风险（当前：照妖镜评分 **${result.score}/100**，${result.verdictText}；原生 DRC：${result.drc.executed ? (result.drc.count === 0 ? '0 错误' : result.drc.count + ' 项违规') : '未执行'}）。`,
+      `你是资深硬件/PCB 工程师，请直接协助修复嘉立创 EDA 专业版工程 **${result.boardName}** 的下单前体检风险（当前：照妖镜评分 **${result.score}/100**，${result.verdictText}；原生 DRC：${result.drc.executed ? (result.drc.count === 0 ? '0 错误' : result.drc.count + ' 项违规') : '未执行'}）。`,
       '',
-      '> 安全前提：**修改前请先另存/备份工程副本**；不要盲目移动密排区器件或自动绕线覆盖现有信号线，每项修改后必须跑严格 DRC 确认无新短路。',
+      '> 安全前提：**修改前先另存/备份工程副本**；每执行一步变更必须立刻跑 `eda.pcb_Drc.check(true, false, true)`，若错误数增加必须立即回滚该步。',
     ];
     if (result.drc && result.drc.executed && result.drc.count > 0 && Array.isArray(result.drc.summaries) && result.drc.summaries.length) {
       lines.push('', '## 0. 原生严格 DRC 违规明细（先修）');
       result.drc.summaries.forEach((s) => lines.push(`- ${s}`));
     }
-    lines.push('', '## 必须修复清单（按优先级）');
+    const execSteps = [];
+    lines.push('', '## 1. 必须修复清单（按优先级）');
     if (!actionable.length) {
       lines.push('- 当前未检出 P0/P1 阻断项，请仅做首电限流与丝印/极性复核。');
     } else {
@@ -2223,17 +2329,47 @@
           ? (f.destMm ? ` @ (${f.locationMm[0]}, ${f.locationMm[1]}) mm → ${f.destLabel || '目标'} (${f.destMm[0]}, ${f.destMm[1]}) mm` : ` @ (${f.locationMm[0]}, ${f.locationMm[1]}) mm`)
           : '';
         const nets = (f.nets && f.nets.length) ? ` [网络: ${f.nets.join(', ')}]` : '';
-        lines.push(`${idx + 1}. **[${f.severity} / ${f.ruleId}]** ${f.title}${nets}${loc}`);
+        const pidTxt = (f.targetPids && f.targetPids.length) ? ` [IDs: ${f.targetPids.slice(0, 4).join(', ')}]` : '';
+        lines.push(`${idx + 1}. **[${f.severity} / ${f.ruleId}]** ${f.title}${nets}${loc}${pidTxt}`);
         lines.push(`   - 风险：${f.impact}`);
         lines.push(`   - 要求：${f.fix}`);
+        if (board && f.ruleId === 'HS-02' && f.locationMm) {
+          const spots = findSafeSpotsNear(f.locationMm[0], f.locationMm[1], [0.85, 1.15, 1.5, 1.9, 2.35], board, 0.42, null, 3);
+          if (spots.length) execSteps.push(`// HS-02 ${f.target}: 候选避障 GND 过孔 ${spots.map((s) => `(${s[0]},${s[1]})`).join(' / ')} mm\nawait withDrcGuard('HS-02 ${f.target}', () => eda.pcb_PrimitiveVia.create('GND', ${(spots[0][0] / MIL_TO_MM).toFixed(2)}, ${(spots[0][1] / MIL_TO_MM).toFixed(2)}, ${(0.30 / MIL_TO_MM).toFixed(2)}, ${(0.55 / MIL_TO_MM).toFixed(2)}), (v) => eda.pcb_PrimitiveVia.delete([v.getState_PrimitiveId()]));`);
+        } else if (board && f.ruleId === 'HS-08' && f.category === 'power' && f.nets && f.nets[0]) {
+          const segs = (board.traces || []).filter((t) => t.id && !t.isArc && t.net === f.nets[0] && t.w > 0 && t.w < 0.25 && dist(t.x1, t.y1, t.x2, t.y2) >= 2.0).slice(0, 5);
+          if (segs.length) {
+            const ids = segs.map((s) => `'${s.id}'`).join(', ');
+            execSteps.push(`// HS-08 ${f.nets[0]}: 渐进加粗（示例前 ${segs.length} 段，原宽 ${(segs[0].w).toFixed(2)} mm → 0.40 mm）\nfor (const id of [${ids}]) { const old = await eda.pcb_PrimitiveLine.get(id); if (!old) continue; const ow = old.getState_LineWidth(); await withDrcGuard('HS-08 ' + id, () => eda.pcb_PrimitiveLine.modify(id, { lineWidth: ${(0.40 / MIL_TO_MM).toFixed(2)} }), () => eda.pcb_PrimitiveLine.modify(id, { lineWidth: ow })); }`);
+          }
+        } else if (board && f.ruleId === 'POUR-02' && f.locationMm) {
+          const regs = Array.isArray(f._islandRegs) ? f._islandRegs : [];
+          const spots = findSafeSpotsNear(f.locationMm[0], f.locationMm[1], [0.0, 0.6, 1.1, 1.6, 2.2, 2.9], board, 0.42, null, 140);
+          const pick = regs.length ? spots.find((s) => regs.some((rg) => pointInRegion(s[0], s[1], rg))) : spots[0];
+          if (pick) execSteps.push(`// POUR-02 ${f.target}: 岛内 GND 缝合孔 @ (${pick[0]}, ${pick[1]}) mm\nawait withDrcGuard('POUR-02 ${f.target}', () => eda.pcb_PrimitiveVia.create('GND', ${(pick[0] / MIL_TO_MM).toFixed(2)}, ${(pick[1] / MIL_TO_MM).toFixed(2)}, ${(0.30 / MIL_TO_MM).toFixed(2)}, ${(0.55 / MIL_TO_MM).toFixed(2)}), (v) => eda.pcb_PrimitiveVia.delete([v.getState_PrimitiveId()]));`);
+        }
       });
+    }
+    if (execSteps.length) {
+      lines.push(
+        '',
+        '## 2. 可执行修复脚本模板（嘉立创 V4.1+ `lceda-pro invoke` / 控制台 / Agent）',
+        '```javascript',
+        'async function drcCnt() { const r = await eda.pcb_Drc.check(true, false, true); return r === true ? 0 : Array.isArray(r) ? r.reduce((s, g) => s + (g.count || 1), 0) : 1; }',
+        'let base = await drcCnt();',
+        'async function withDrcGuard(label, applyFn, undoFn) { const res = await applyFn(); const next = await drcCnt(); if (next > base) { await undoFn(res); console.warn("ROLLBACK:", label, base, "->", next); return false; } base = next; console.log("OK:", label, "DRC=", next); return true; }',
+        ...execSteps,
+        'await eda.pcb_PrimitivePour.rebuildAllCopperRegions();',
+        'console.log("FINAL_DRC:", await drcCnt());',
+        '```'
+      );
     }
     lines.push(
       '',
-      '## 验收闭环要求',
-      '1. 修改完成后执行 **工具 → 铺铜管理器 → 全部重建**；',
-      '2. 运行 **嘉立创原生严格 DRC** 确保 `0` 错误（若有新增短路立即回滚该步）；',
-      '3. 重新打开 **下单前照妖镜** 复测，确保 `P0 = 0` 且评分提升；',
+      '## 3. 验收闭环要求',
+      '1. 修改完成后执行 `eda.pcb_PrimitivePour.rebuildAllCopperRegions()`（或 **工具 → 铺铜管理器 → 全部重建**）；',
+      '2. 运行 **嘉立创原生严格 DRC** 确保 `0` 错误（若有新增违规立即回滚该步）；',
+      '3. 重新打开 **下单前照妖镜** 复测，确认 `P0 = 0` 且风险数量减少 / 评分提升；',
       '4. 不要编造 50Ω/90Ω/100Ω 阻抗数值，如改了叠层请同步在报告注明。'
     );
     return lines.join('\n');
@@ -2387,6 +2523,7 @@
     renderMarkdownReport,
     renderAiFixPrompt,
     renderShareCardCanvas,
+    formatDrcExplanation,
     parsePadHoleMm,
     parsePadSizeMm,
     buildCapRouteOptions,

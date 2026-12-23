@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.13.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.14.0.eext"
 
 
 def _find_node() -> str | None:
@@ -471,6 +471,43 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   };
   const lRoute = M.buildCapRouteOptions(0, 0, 10, 10, 1, '+5V', lBoard, 'C1');
   assert.ok(Array.isArray(lRoute) && lRoute.length === 2, 'must pick L-route around center obstacle instead of direct short');
+
+  // 12. v0.14.0: DRC template interpolation, HS-08 progressive widening + rollback, POUR-02 polygon-hit Strategy B, executable AI prompt
+  assert.strictEqual(M.formatDrcExplanation({ str: '{obj1} to {obj2} < 4mil', param: { obj1: 'Via', obj2: 'Track' } }), 'Via to Track < 4mil');
+
+  const lineWState = new Map([['pwr_seg1', 0.20 / M.MIL_TO_MM]]);
+  const widenEda = Object.assign({}, mockEda, {
+    pcb_PrimitiveLine: {
+      modify: async (id, opts) => { if (opts.lineWidth != null) lineWState.set(id, opts.lineWidth); return true; },
+      create: async () => ({ getState_PrimitiveId: () => 'x' }),
+      delete: async () => true,
+    },
+    pcb_Drc: {
+      check: async () => {
+        // Reject >= 0.38 mm so engine steps down cleanly 0.50 -> 0.40 -> 0.30 mm!
+        return (lineWState.get('pwr_seg1') * M.MIL_TO_MM > 0.35) ? [{ name: 'Clearance', count: 1 }] : true;
+      },
+    },
+  });
+  const thinBoard = {
+    name: 'thin_5v_and_l_island',
+    components: [], pads: [],
+    traces: [{ id: 'pwr_seg1', net: '5V', layer: 1, x1: 5, y1: 5, x2: 15, y2: 5, w: 0.20 }],
+    vias: [],
+    // L-shaped GND island whose bbox center (13, 13) is OUTSIDE the polygon!
+    copperRegions: [{ net: 'GND', layer: 1, kind: 'poured', rings: [[[10, 10], [16, 10], [16, 12], [12, 12], [12, 16], [10, 16]]], bbox: [10, 10, 16, 16] }],
+    keepouts: [], outlineBbox: [0, 0, 30, 30], stackupOrder: [1, 2], drc: { executed: true, count: 0, summaries: [] },
+  };
+  const thinRes = M.buildAuditResult(thinBoard);
+  assert.ok(thinRes.findings.some(f => f.ruleId === 'HS-08' && f.category === 'power'), 'thin 5V trace must trigger HS-08');
+  const execPrompt = M.renderAiFixPrompt(thinRes, thinBoard);
+  assert.ok(execPrompt.includes('withDrcGuard') && execPrompt.includes('pwr_seg1') && execPrompt.includes('rebuildAllCopperRegions'), 'AI prompt must include executable script with primitiveId and DRC guard');
+  const txWiden = await M.applyPreviewFixes(thinRes, thinBoard, widenEda);
+  assert.strictEqual(txWiden.modifiedLines.length, 1, 'HS-08 must widen thin 5V trace');
+  assert.ok(Math.abs(lineWState.get('pwr_seg1') * M.MIL_TO_MM - 0.30) < 0.01, 'must step down 0.50->0.40->0.30 mm on DRC collision');
+  assert.strictEqual(txWiden.createdViaIds.length, 1, 'POUR-02 must place a GND via inside the L-shaped island');
+  await M.rollbackPreviewFixes(txWiden, widenEda);
+  assert.ok(Math.abs(lineWState.get('pwr_seg1') * M.MIL_TO_MM - 0.20) < 0.01, 'rollback must restore original 0.20 mm trace width');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

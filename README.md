@@ -2,13 +2,13 @@
 
 > **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098) · [真实 AI/开源板盲测报告](docs/benchmarks/real_rev1_blind_test.md)
 
-## 原生插件：下单前照妖镜（`.eext`，`v0.13.0` 零环境即装即用）
+## 原生插件：下单前照妖镜（`.eext`，`v0.14.0` 零环境即装即用）
 
-**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.13.0.eext`](extension/dist/lceda-bringup-mirror_v0.13.0.eext)**（~45 KB、纯本地运行、零 Python/服务器依赖）：
+**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.14.0.eext`](extension/dist/lceda-bringup-mirror_v0.14.0.eext)**（~49 KB、纯本地运行、零 Python/服务器依赖）：
 
-- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.13.0.eext` 启用；
-- 在 PCB 编辑器顶部 **高级 → 照妖镜 → 一键打样前体检**，毫秒级输出 **「原生严格 DRC vs 照妖镜评分」** 红/黄/绿灯结论，自动读取 `TPCB_PrimitivePadHole` / 独立 `MH` 安装孔外径并排除隔离环，内置 **多策略协调试修引擎**（`POUR-02` 优先官方 `preserveSilos:false` 删除孤岛、再退避多点去重补 GND 孔；`HS-03` 智能保护其他芯片的去耦电容不被误拆、对可挪电容做纯 JS 净空预审 + L 型正交绕线 + 避障过孔 + 换背面换层孔协同，每组必过严格 DRC 门禁、失败全组逆序回退并记录具体 DRC 摘要）、**「AI 修复」** 结构化提示词及 `1080×720` **投板体检卡 PNG** / Markdown 报告导出；
-- `v0.10.0` 与 Python 引擎同步完成 **60+ 块公开工程** 扫描校准（`prompt-badge-4layer` 实测 `44/100`、`ch340-3v3-mini` 在原生 `DRC=0` 下实测 `76/100` 并在副本完成补地孔闭环 `DRC=0` + `HS-02` 清零、`OpenEMG-MAIN-V1.0B` 稳定 `88/100` 绿灯），新增 **`XTAL-01`**、**`POUR-01` / `POUR-02` / `STACK-01`**，修复 `ETH_3V3`、`BUCK_BOOT` 及 `RMC06035.1K5%N` 阻值误解析。完整数据与诚实边界见 [真实开源与 AI 画板盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
+- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.14.0.eext` 启用；
+- 在 PCB 编辑器顶部 **高级 → 照妖镜 → 一键打样前体检**，毫秒级输出 **「原生严格 DRC vs 照妖镜评分」** 红/黄/绿灯结论，自动读取 `TPCB_PrimitivePadHole` / 独立 `MH` 安装孔外径并排除隔离环，内置 **多策略协调试修引擎**（**`HS-02`** 24 角密排避障补回流孔、**`HS-08`** 过细主电源干路渐进安全加粗 `0.50→0.40→0.30→0.26 mm`、**`POUR-02`** 官方 `preserveSilos:false` + 孤岛轮廓命中补孔、**`HS-03`** 归属保护 + 同/异层 L 型正交预检 + 换层孔协同，每步严格 DRC 门禁、失败全组逆序回退）与 **可执行「AI 修复」提示词**（附真实 `primitiveId`、候选坐标与带 `withDrcGuard` 回滚的 `eda.*` 脚本）；
+- `v0.14.0` 已在 **6 块他人公开开源/AI `.eprj3` 工程副本**上完成嘉立创 `V4.1.128` 无头「修前 → 试修 → 修后 → 回退」闭环实测：**4/6 净修复且原生 DRC 零恶化**（`rs485-3v3` `94→100`、`aht20-node` `94→100`、`ch340-3v3-ttl` `82→94 (+12)`、`ch340-3v3-mini` `88→94`），详见 [真实工程试修闭环评测](docs/benchmarks/real_board_repair_v0.14.0.md) 与 [60+ 块盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
 
 [![CI](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)

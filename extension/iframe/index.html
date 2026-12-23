@@ -285,7 +285,7 @@
       const attHtml = (pendingTx.attempts && pendingTx.attempts.length)
         ? `<details style="margin:4px 0 6px;font-size:11px;color:#92400E"><summary style="cursor:pointer">查看已自动尝试并回退的 ${pendingTx.attempts.length} 次候选方案</summary><ul style="margin:4px 0 0 18px">${pendingTx.attempts.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></details>`
         : '';
-      const hasChanges = pendingTx.createdViaIds.length || (pendingTx.createdLineIds && pendingTx.createdLineIds.length) || (pendingTx.deletedLines && pendingTx.deletedLines.length) || (pendingTx.modifiedPours && pendingTx.modifiedPours.length) || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
+      const hasChanges = pendingTx.createdViaIds.length || (pendingTx.createdLineIds && pendingTx.createdLineIds.length) || (pendingTx.deletedLines && pendingTx.deletedLines.length) || (pendingTx.modifiedLines && pendingTx.modifiedLines.length) || (pendingTx.modifiedPours && pendingTx.modifiedPours.length) || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
       reviewHtml = `
         <div class="review-bar">
           <div class="rb-hd">🛠️ 协调试修预览中（尚未保存）${esc(drcTxt)}</div>
@@ -428,7 +428,7 @@
   document.getElementById('btnAiFix').addEventListener('click', async (ev) => {
     if (!lastResult) return;
     const btn = ev.currentTarget;
-    const prompt = M.renderAiFixPrompt(lastResult);
+    const prompt = M.renderAiFixPrompt(lastResult, lastBoard);
     let copied = false;
     try {
       const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
