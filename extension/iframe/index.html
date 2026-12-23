@@ -280,13 +280,17 @@
       const drcTxt = (pendingTx.drcBefore != null || pendingTx.drcAfter != null)
         ? `（原生 DRC：${pendingTx.drcBefore == null ? '?' : pendingTx.drcBefore} → ${pendingTx.drcAfter == null ? '?' : pendingTx.drcAfter}）`
         : '';
-      const actLis = pendingTx.actions.map((a) => `<li>${esc(a)}</li>`).join('') || '<li>本次未找到可直接安全自动修改的条目（请参考下方清单或点「AI 修复」）。</li>';
-      const skipLis = pendingTx.skipped.map((s) => `<li style="color:#9A3412">跳过：${esc(s)}</li>`).join('');
-      const hasChanges = pendingTx.createdViaIds.length || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
+      const actLis = pendingTx.actions.map((a) => `<li>${esc(a)}</li>`).join('') || '<li>本次未找到可直接通过严格 DRC 的协调方案（请参考下方尝试轨迹或点「AI 修复」）。</li>';
+      const skipLis = pendingTx.skipped.map((s) => `<li style="color:#9A3412">未采用：${esc(s)}</li>`).join('');
+      const attHtml = (pendingTx.attempts && pendingTx.attempts.length)
+        ? `<details style="margin:4px 0 6px;font-size:11px;color:#92400E"><summary style="cursor:pointer">查看已自动尝试并回退的 ${pendingTx.attempts.length} 次候选方案</summary><ul style="margin:4px 0 0 18px">${pendingTx.attempts.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></details>`
+        : '';
+      const hasChanges = pendingTx.createdViaIds.length || (pendingTx.createdLineIds && pendingTx.createdLineIds.length) || (pendingTx.deletedLines && pendingTx.deletedLines.length) || (pendingTx.modifiedPours && pendingTx.modifiedPours.length) || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
       reviewHtml = `
         <div class="review-bar">
-          <div class="rb-hd">🛠️ 试修预览中（尚未保存）${esc(drcTxt)}</div>
+          <div class="rb-hd">🛠️ 协调试修预览中（尚未保存）${esc(drcTxt)}</div>
           <ul>${actLis}${skipLis}</ul>
+          ${attHtml}
           <div class="rb-btns">
             ${hasChanges ? '<button class="save-btn" id="btnCommitTx">✅ 确认保存</button>' : ''}
             ${hasChanges ? '<button class="rollback-btn" id="btnRollbackTx">↩️ 一键回退</button>' : '<button id="btnDismissTx">关闭提示</button>'}

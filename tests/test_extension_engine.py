@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.11.2.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.12.0.eext"
 
 
 def _find_node() -> str | None:
@@ -313,6 +313,114 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(state.comps.get('c1').x, origX, 'C1 must stay at original position when DRC worsens');
   assert.strictEqual(state.comps.get('c1').locked, true, 'C1 lock must stay restored after auto-revert');
   assert.ok(txGuard.skipped.some(s => s.includes('DRC')), 'skipped note must explain auto-revert');
+  assert.ok(txGuard.attempts.length >= 1, 'should log tried-and-reverted strategies');
+
+  // 9. v0.12.0 coordinated POUR-02 strategy A (preserveSilos: false) + rollback restores preserveSilos: true
+  const pourState = { preserveSilos: true };
+  const pourEda = Object.assign({}, mockEda, {
+    pcb_PrimitivePour: {
+      getAll: async () => [{ getState_PrimitiveId: () => 'pour_gnd', getState_Net: () => 'GND', getState_PreserveSilos: () => pourState.preserveSilos }],
+      modify: async (id, opts) => { if (opts.preserveSilos != null) pourState.preserveSilos = opts.preserveSilos; return true; },
+      rebuildAllCopperRegions: async () => { state.rebuilt++; return []; },
+    },
+    pcb_PrimitiveLine: { create: async () => ({ getState_PrimitiveId: () => 'ln_1' }), delete: async () => true },
+    pcb_PrimitiveComponent: Object.assign({}, mockEda.pcb_PrimitiveComponent, {
+      getAllPinsByPrimitiveId: async () => [
+        { getState_Net: () => 'ETH_3V3', getState_X: () => 22 / M.MIL_TO_MM, getState_Y: () => 20 / M.MIL_TO_MM },
+        { getState_Net: () => 'GND', getState_X: () => 23 / M.MIL_TO_MM, getState_Y: () => 20 / M.MIL_TO_MM },
+      ],
+    }),
+  });
+  const txCoord = await M.applyPreviewFixes(M.buildAuditResult(origBoard), origBoard, pourEda);
+  assert.strictEqual(txCoord.modifiedPours.length, 1, 'POUR-02 strategy A must disable preserveSilos');
+  assert.strictEqual(pourState.preserveSilos, false);
+  await M.rollbackPreviewFixes(txCoord, pourEda);
+  assert.strictEqual(pourState.preserveSilos, true, 'rollback must restore preserveSilos: true');
+
+  // 10. Regression tests: p.designator in XTAL-01/POUR-02 MH filter + HS-03 re-ID rollback & layer-flip via
+  const mhBoard = {
+    name: 'mh_and_xtal',
+    components: [
+      { id: 'u1', designator: 'U1', name: 'STM32', role: 'ic', x: 20, y: 20, layer: 1 },
+      { id: 'y1', designator: 'Y1', name: '8MHz', role: 'crystal', x: 35, y: 20, layer: 1 },
+      { id: 'mh1', designator: 'MH1', name: 'MountingHole_M3', role: 'other', x: 4, y: 3, layer: 1 },
+    ],
+    pads: [
+      { id: 'p1', designator: 'U1', padNum: '1', net: 'OSC_IN', x: 20, y: 20, layer: 1 },
+      { id: 'p2', designator: 'Y1', padNum: '1', net: 'OSC_IN', x: 35, y: 20, layer: 1 },
+    ],
+    traces: [], vias: [],
+    copperRegions: [{ net: 'GND', layer: 1, kind: 'poured', rings: [[[1, 0], [7, 0], [7, 6], [1, 6]]], bbox: [1, 0, 7, 6] }],
+    keepouts: [], outlineBbox: [0, 0, 50, 40], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+  };
+  const mhRes = M.buildAuditResult(mhBoard);
+  assert.ok(!mhRes.findings.some(f => f.ruleId === 'POUR-02'), 'MH1 ring without hole field must not trigger POUR-02');
+  assert.ok(mhRes.findings.some(f => f.ruleId === 'XTAL-01' && f.title.includes('过远')), 'XTAL-01 distance must use p.designator');
+
+  // HS-03 multi-candidate rollback re-ID + layer-flip transition via (no duplicate lines!)
+  let lnSeq = 0;
+  const liveLines = new Map([['old_1', { net: 'ETH_3V3', layer: 1, x1: 45 / M.MIL_TO_MM, y1: 20 / M.MIL_TO_MM, x2: 47 / M.MIL_TO_MM, y2: 20 / M.MIL_TO_MM, w: 0.25 / M.MIL_TO_MM }]]);
+  const liveVias = new Map();
+  const capSt = { x: 45 / M.MIL_TO_MM, y: 20 / M.MIL_TO_MM, rot: 0, layer: 1, locked: false };
+  let failTries = 0;
+  const flipEda = {
+    pcb_PrimitiveLine: {
+      create: async (net, layer, x1, y1, x2, y2, w) => { const id = 'nl_' + (++lnSeq); liveLines.set(id, { net, layer, x1, y1, x2, y2, w }); return { getState_PrimitiveId: () => id }; },
+      delete: async (ids) => { for (const id of ids) liveLines.delete(id); return true; },
+    },
+    pcb_PrimitiveVia: {
+      create: async (net, x, y) => { const id = 'nv_' + (liveVias.size + 1); liveVias.set(id, { net, x, y }); return { getState_PrimitiveId: () => id }; },
+      delete: async (ids) => { for (const id of ids) liveVias.delete(id); return true; },
+    },
+    pcb_PrimitiveComponent: {
+      get: async () => ({ getState_X: () => capSt.x, getState_Y: () => capSt.y, getState_Rotation: () => capSt.rot, getState_Layer: () => capSt.layer, getState_PrimitiveLock: () => capSt.locked }),
+      modify: async (id, opts) => {
+        if (opts.x != null) capSt.x = opts.x;
+        if (opts.y != null) capSt.y = opts.y;
+        if (opts.rotation != null) capSt.rot = opts.rotation;
+        if (opts.layer != null) capSt.layer = opts.layer;
+        if (opts.primitiveLock != null) capSt.locked = opts.primitiveLock;
+        return true;
+      },
+      getAllPinsByPrimitiveId: async () => [
+        { getState_Net: () => 'ETH_3V3', getState_X: () => capSt.x, getState_Y: () => capSt.y },
+        { getState_Net: () => 'GND', getState_X: () => capSt.x + 20, getState_Y: () => capSt.y },
+      ],
+    },
+    pcb_PrimitivePour: { rebuildAllCopperRegions: async () => [] },
+    pcb_Drc: {
+      check: async () => {
+        // Force all L1 attempts to fail so engine flips to L2 and inserts a transition via
+        if (capSt.layer === 1 && capSt.x !== 45 / M.MIL_TO_MM) { failTries++; return [{ name: 'Short', count: 2 }]; }
+        return true;
+      },
+    },
+    pcb_SelectControl: { doSelectPrimitives: async () => true, clearSelected: async () => true },
+    pcb_Net: { unhighlightAllNets: async () => true },
+  };
+  const flipBoard = {
+    name: 'flip_test',
+    components: [{ id: 'u1', designator: 'U1', name: 'STM32', role: 'ic', x: 20, y: 20, layer: 1 }, { id: 'c1', designator: 'C1', name: '100nF', role: 'capacitor', x: 45, y: 20, layer: 1 }],
+    pads: [
+      { id: 'p1', designator: 'U1', padNum: '1', net: 'ETH_3V3', x: 20, y: 20, layer: 1 },
+      { id: 'p2', designator: 'C1', padNum: '1', net: 'ETH_3V3', x: 45, y: 20, layer: 1 },
+      { id: 'p3', designator: 'C1', padNum: '2', net: 'GND', x: 46, y: 20, layer: 1 },
+    ],
+    traces: [{ id: 'old_1', net: 'ETH_3V3', layer: 1, x1: 45, y1: 20, x2: 47, y2: 20, w: 0.25 }],
+    vias: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 60, 40], stackupOrder: [1, 2],
+    drc: { executed: true, count: 0, summaries: [] },
+  };
+  const txFlip = await M.applyPreviewFixes(M.buildAuditResult(flipBoard), flipBoard, flipEda);
+  assert.ok(failTries >= 1, 'should have tried L1 first and rolled back');
+  assert.strictEqual(capSt.layer, 2, 'should have flipped C1 to bottom layer L2');
+  assert.strictEqual(txFlip.deletedLines.length, 1, 'should have detached exactly 1 old trace (no duplicates)');
+  assert.strictEqual(liveVias.size, 2, 'L2 flip must insert 1 ETH_3V3 transition via + 1 GND via');
+  assert.strictEqual(liveLines.size, 3, 'L2 flip must have 2 ETH_3V3 segments + 1 GND segment (old trace cleanly deleted)');
+  await M.rollbackPreviewFixes(txFlip, flipEda);
+  assert.strictEqual(capSt.layer, 1, 'rollback must restore C1 to L1');
+  assert.strictEqual(liveVias.size, 0, 'rollback must delete both vias');
+  assert.strictEqual(liveLines.size, 1, 'rollback must leave exactly 1 original line (no duplicates)');
+
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
   console.log('NODE_ENGINE_OK score=' + bad.score + ' tx_vias=' + tx.createdViaIds.length + ' tx_moves=' + tx.movedComponents.length);

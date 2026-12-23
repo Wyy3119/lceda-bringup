@@ -2,12 +2,12 @@
 
 > **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098) · [真实 AI/开源板盲测报告](docs/benchmarks/real_rev1_blind_test.md)
 
-## 原生插件：下单前照妖镜（`.eext`，`v0.11.2` 零环境即装即用）
+## 原生插件：下单前照妖镜（`.eext`，`v0.12.0` 零环境即装即用）
 
-**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.11.2.eext`](extension/dist/lceda-bringup-mirror_v0.11.2.eext)**（~41 KB、纯本地运行、零 Python/服务器依赖）：
+**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.12.0.eext`](extension/dist/lceda-bringup-mirror_v0.12.0.eext)**（~43 KB、纯本地运行、零 Python/服务器依赖）：
 
-- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.11.2.eext` 启用；
-- 在 PCB 编辑器顶部 **高级 → 照妖镜 → 一键打样前体检**，毫秒级输出 **「原生严格 DRC vs 照妖镜评分」** 红/黄/绿灯结论（`DRC > 0` 自动降级黄灯防误导），支持 **「试修 → 逐项实时 DRC 门禁（恶化立即自动撤销） → 人工审核 → 确认保存 / 一键回退」**、**「AI 修复」** 结构化提示词及 `1080×720` **投板体检卡 PNG** / Markdown 报告导出；
+- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.12.0.eext` 启用；
+- 在 PCB 编辑器顶部 **高级 → 照妖镜 → 一键打样前体检**，毫秒级输出 **「原生严格 DRC vs 照妖镜评分」** 红/黄/绿灯结论，内置 **多策略协调试修引擎**（`POUR-02` 优先官方 `preserveSilos:false` 删除孤岛、再退避多点补 GND 孔；`HS-03` 整组原子协同「拆旧短线 → 移+转/换背面 → 实时回读焊盘 → 补新电源线与地孔 → 重建覆铜」，每组必过严格 DRC 门禁、失败全组逆序回退，支持查看尝试轨迹 + 人工审核后保存/一键回退）、**「AI 修复」** 结构化提示词及 `1080×720` **投板体检卡 PNG** / Markdown 报告导出；
 - `v0.10.0` 与 Python 引擎同步完成 **60+ 块公开工程** 扫描校准（`prompt-badge-4layer` 实测 `44/100`、`ch340-3v3-mini` 在原生 `DRC=0` 下实测 `76/100` 并在副本完成补地孔闭环 `DRC=0` + `HS-02` 清零、`OpenEMG-MAIN-V1.0B` 稳定 `88/100` 绿灯），新增 **`XTAL-01`**、**`POUR-01` / `POUR-02` / `STACK-01`**，修复 `ETH_3V3`、`BUCK_BOOT` 及 `RMC06035.1K5%N` 阻值误解析。完整数据与诚实边界见 [真实开源与 AI 画板盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
 
 [![CI](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml)
