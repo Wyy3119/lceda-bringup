@@ -24,6 +24,7 @@ _SPI_RE = re.compile(r"(^|[_-])(SPI\d*|QSPI\d*|FLASH|LCD|SD)?[_-]?(MOSI|MISO|SCL
 _CAN_LOGIC_RE = re.compile(r"(^|[_-])(FD)?CAN\d*[_-]?(TXD?|RXD?)\d*($|[_-])", re.IGNORECASE)
 _USB_CC_RE = re.compile(r"(^|[_-])(USB|TYPEC|USBC)?[_-]?(CC[12])$", re.IGNORECASE)
 _BOOT_RE = re.compile(r"(^|[_-])(BOOT\d*|STRAPPING)\d*$", re.IGNORECASE)
+_NON_MCU_BOOT_RE = re.compile(r"(BUCK|BOOST|DCDC|SW|DRV|GATE|BST|PWR|TPS|MP\d|XL\d|LM\d|SY\d)[_-]?BOOT", re.IGNORECASE)
 _RESET_RE = re.compile(r"(^|[_-])(NRST|RST|RESET|EN_RST)\d*$", re.IGNORECASE)
 
 
@@ -373,7 +374,7 @@ def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> 
 
     # 7. MCU-01: BOOT0 / NRST 启动与复位引脚防悬空检查
     for net in sorted(all_nets):
-        if _BOOT_RE.search(net):
+        if _BOOT_RE.search(net) and not _NON_MCU_BOOT_RE.search(net):
             has_bias = any(net in ns for ns in resistors.values())
             if not has_bias:
                 findings.append({
@@ -469,6 +470,39 @@ def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> 
                 "message": f"内层 {', '.join(inames)} 存在铺铜或走线，但物理叠层 LAYER_PHYS 仅声明 {project.stackup_order}，请核对板层数量与叠层配置",
                 "advisory": True,
             })
+
+    # 7.7 POUR-02: 浮空孤岛地铜皮（面积 ≥ 4 mm²，无 GND 焊盘/过孔/走线连接）
+    gnd_vias = [(v.x_mm, v.y_mm) for v in project.vias if is_gnd_net(v.net)]
+    gnd_pads = [(p.x_mm, p.y_mm, p.layer_id) for p in project.pads if is_gnd_net(p.net)]
+    gnd_trace_pts = [(t.start_mm[0], t.start_mm[1], t.layer_id) for t in project.traces if is_gnd_net(t.net)] + \
+                    [(t.end_mm[0], t.end_mm[1], t.layer_id) for t in project.traces if is_gnd_net(t.net)]
+    dead_islands = []
+    for reg in project.copper_regions:
+        if reg.kind != "poured" or not is_gnd_net(reg.net):
+            continue
+        area = (reg.bbox_mm[2] - reg.bbox_mm[0]) * (reg.bbox_mm[3] - reg.bbox_mm[1])
+        if area < 4.0:
+            continue
+        if any(reg.contains_point(x, y) for x, y in gnd_vias):
+            continue
+        if any((lid == reg.layer_id or lid == 12) and reg.contains_point(x, y) for x, y, lid in gnd_pads):
+            continue
+        if any(lid == reg.layer_id and reg.contains_point(x, y) for x, y, lid in gnd_trace_pts):
+            continue
+        dead_islands.append((reg, area))
+    for reg, area in sorted(dead_islands, key=lambda x: -x[1])[:4]:
+        cx = round((reg.bbox_mm[0] + reg.bbox_mm[2]) / 2.0, 2)
+        cy = round((reg.bbox_mm[1] + reg.bbox_mm[3]) / 2.0, 2)
+        lname = project.layers.get(reg.layer_id, f"L{reg.layer_id}")
+        findings.append({
+            "rule_id": "POUR-02",
+            "severity": "P1",
+            "category": "stackup",
+            "net": reg.net,
+            "target": f"{lname} @ ({cx}, {cy}) mm",
+            "message": f"浮空孤岛地铜皮 {lname}（包络约 {area:.1f} mm²）未见 GND 过孔/焊盘/走线接地，可能产生寄生耦合或天线效应，建议打缝合地孔或移除碎铜",
+            "advisory": True,
+        })
 
     # 8. DFT-01: 关键电源轨专用测试点覆盖率统计（信息级提示）
     rails_without_tp = [r["net"] for r in power_tree["power_rails"] if not r["dedicated_testpoints"]]

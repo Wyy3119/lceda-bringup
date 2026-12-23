@@ -32,7 +32,34 @@
 6. **新增 `XTAL-01`（无源晶振）**：提醒外置负载电容缺失（附内置电容豁免提示）与距主控 `> 8.0 mm`。
 7. **新增 `POUR-01` / `STACK-01`**：拦截未重建实铜（`POUR` 有框但 `POURED=0`）与内层有数据但 `LAYER_PHYS` 仍为 2 层叠层的典型 AI 脚本缺陷（在 **2 个独立 AI 4 层板** 上均真实命中）。
 
-## 三、诚实局限与已知边界
+## 四、`v0.10.0` 扩充扫描（新增 7 仓库 / 25+ 板）、原生 DRC 反差与真机闭环实测
+
+### A. 嘉立创专业版 `V4.1.128` 原生严格 DRC vs 照妖镜 `engine.js v0.10.0` 正面对比
+
+| 公开真实 AI 板 | 嘉立创原生严格 DRC（实机） | `engine.js v0.10.0` | 原生 DRC 未报、照妖镜拦下的真坑 |
+|---|---:|---:|---|
+| **`gjjjjjjjjjy/easyboard` (`ch340-3v3-mini.eprj3`)** | **`0 项违规`（passed）** | **`76 / 100 · 黄灯`**（`23.0 ms`） | `IF-01`（`USB_DP/DN` 偏差 `4.803 mm` + 过孔 `0 vs 2`）、`HS-02`（回流地孔 `4.67 mm`）、`HS-07 × 2` |
+| **`easyeda/using-easyeda-cli-to-design-pcb-with-ai` (`prompt-badge-4layer.eprj3`)** | **`1 项`**（仅 `Import Changes` 网表未同步） | **`44 / 100 · 黄灯`**（`7.7 ms`） | `STACK-01`（`Inner1/2` 有铜但叠层 `[1, 2]`）、`POUR-02 × 3`（最高 `53.5 mm²` 孤岛地铜皮）、`HS-08`（`5V 0.20 mm`）、`HS-02`、`HS-07 × 4` |
+| **`makoshan/OpenEMG` (`OpenEMG-MAIN-V1.0B.eprj3`, 首件定版)** | — | **`88 / 100 · 绿灯`**（`5.9 ms`） | 正常定版板稳定给绿灯 |
+| **`hx23840/S3-PX4-FC` (`S3-PX4-FC-V016-R2.epro2`, Codex+GPT-6 Astra)** | — | **`82 / 100 · 黄灯`**（`7.0 ms`） | `STACK-01` + `USB_DP/DM` 90°/91° 直角拐弯 |
+| **`gotthardp/entrylens` (`ProPrj_Entrylens_2026-11-04.epro2`, Claude Code)** | — | **`82 / 100 · 黄灯`**（`2.8 ms`） | `HS-03`（`C17↔U4.6 12.6 mm`）、`HS-07`（`SPI_MISO`）、`HS-08`（`+5V 0.20 mm`） |
+
+### B. 扩展 P0 检索（再扫 `RoboLink`、`Volti`、`SHA-TE`、`jlc-pcb-fit-agent`、`dfm-guard`、`Wirelss-Power-Pad`、`wish-eda`）
+
+- **`liyufuxin/dfm-guard`（`Bridgeguard 555 Breath LED.eprj3`）**：反查抓出 **`decode_resistance_ohm()` / `decodeOhm()` 严重正则 Bug**——旧版将 `"5.1kΩ"` 解析失败，并将 `"RMC06035.1K5%N"` 误截为 `1K5`（`1500 Ω`）引发假 `IF-04`；修复后 `5.1kΩ` / `RMC06035.1K5%N` / `AC0603DR-07470RL` 均精确解析，`IF-04` 假警归零。
+- **`julienchavas/Volti`**：`PCB_Volti_Core.epcb2`（100 器件）检出 `IF-01`（`USB_DP/DN` `3.316 mm` 偏差 + `2 vs 0` 过孔）与 `IF-02`（`I2C_SCL/SDA`）；`PCB_Volti_Ext_Audio.epcb2` 检出 3 块 `POUR-02` 孤岛地铜皮（`32.7 / 30.1 / 14.5 mm²`）；同时修复 `BUCK_BOOT` 电源自举脚误入 MCU `BOOT0` 检查。
+- **`jiesou/RoboLink`（`STM32F103 最小系统.epcb2`）**：检出 `XTAL-01`（`X1 12MHz` 距主控 `9.74 mm`）。
+- **`1314520alu/SHA-TE-project`（`power-source.epcb2`）**：检出 `IF-03`（`CAN_H/CAN_L` 缺 `120 Ω`）与 `HS-06` 残桩。
+- **`BaLuoBiYa/EthBridge_Hardware`**：修复 `ETH_3V3` 电源轨因含 `ETH` 子串误入 `HS-02` 的 Bug。
+- **诚实记录**：本次累计扫描 **60+ 块公开 `.epro2` / `.eprj3` / `.epcb2`**，均已由作者在发布前修掉致命 `CC1/CC2` 缺失（实板 `P0 = 0`）；`P0` 阻断场景目前由公开反面教材 `Case 02` 与单测验证，后续若征集到真实社区翻车废板 `Rev 1` 将继续增补盲测。
+
+### C. `ch340-3v3-mini` 副本真机修复闭环验证（`lceda-pro V4.1.128`）
+
+1. **修前基线**：原生严格 `DRC = 0`（`true`），照妖镜 `v0.10.0` 评分 **`76 / 100`（黄灯，`P1=4`）**，输出结构化 `AI 修复指令`；
+2. **门禁价值实证**：尝试直接对 `USB_DP` 做 45° 等长绕线时（`skew` 从 `4.803 mm` 降至 `1.745 mm`），原生严格 DRC 当场拦截了与 `USB_DN`/`RXD` 的间距冲突（`19` 项违规），证实「照妖镜 + 严格 DRC」联合门禁能拦住盲目自动改线引入的新短路；
+3. **安全修复复测**：在副本 `(4.20, 6.00) mm` 处补入 GND 回流地孔（距 `USB_DN` 换层孔 `1.01 mm`）并保存 → 原生严格 **`DRC = 0`（`true`，`errCount = 0`）**，**`HS-02` 当场清零**（Python `P1`: `6 → 5`；插件评分 **`76 → 82 / 100`**，`P1`: `4 → 3`）。
+
+## 五、诚实局限与已知边界
 
 - **无管脚语义的通用排针反接**（如 `Balance-Car` Issue #1 的 `BLUETOOTH` `2.54-1*6P` 排母 `TX↔TX`）：`.epcb2` 不保存外接模块丝印定义，纯 PCB 检测无法可靠拦截。
 - **LFS 托管的历史版本 / 未拉取的早期 PCB**：本次未对 `entrylens` 2026-09-28 旧版做前后 diff。

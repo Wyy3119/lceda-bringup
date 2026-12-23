@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.9.0';
+  const VERSION = '0.10.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -13,6 +13,7 @@
   const RE_CAN_LOGIC = /(^|[_-])(FD)?CAN\d*[_-]?(TXD?|RXD?)\d*($|[_-])/i;
   const RE_USB_CC = /(^|[_-])(USB|TYPEC|USBC)?[_-]?(CC[12])$/i;
   const RE_BOOT = /(^|[_-])(BOOT\d*|STRAPPING)\d*$/i;
+  const RE_NON_MCU_BOOT = /(BUCK|BOOST|DCDC|SW|DRV|GATE|BST|PWR|TPS|MP\d|XL\d|LM\d|SY\d)[_-]?BOOT/i;
   const RE_MAIN_PWR = /^[+-]?(VBUS|5V|V5|12V|24V|VBAT|VSYS|VIN)(?:[_-](?:IN|MAIN|RAW|FUSED|EXT))?$/i;
   const RE_CLK = /(^|[_-])(CLK|SCLK|SCK|MCLK|BCLK|LRCLK|PCLK|XTAL|OSC|HSE|LSE|REFCLK|DQS|CK)([_-]|\d|$)/i;
   const RE_HS_HINT = /(^|[_-])(DDI|HDMI|PCIE|EXP_|SATA|LAN\d*|ETH\d*|RGMII|SGMII|MIPI|LVDS|CSI|DSI|USB\d*_(?:TX|RX|DP|DM|D[+-])|DDR|DQ\d+|DQS|CLK|SCLK|SCK|XTAL|OSC|QSPI|SDIO|SPI\d*_(?:MOSI|MISO|IO\d))/i;
@@ -56,7 +57,7 @@
 
   function decodeOhm(raw) {
     if (raw == null) return null;
-    const s = String(raw).trim().toUpperCase().replace(/\s+/g, '').replace(/Ω|OHM|OHMS/g, '');
+    const s = String(raw).trim().toUpperCase().replace(/\s+/g, '').replace(/([KMR])(?:Ω|OHMS?)/g, '$1').replace(/OHMS?|Ω/g, '');
     if (!s) return null;
     // Direct numeric with unit
     let m = s.match(/^(\d+(?:\.\d+)?)(K|M|R)?$/);
@@ -79,9 +80,16 @@
     if (m) {
       return parseInt(m[1], 10) * Math.pow(10, parseInt(m[2], 10));
     }
-    m = s.match(/RC\d{4}[A-Z]{2}-?\d{2}(\d+)(R|K|M)(\d*)/);
+    m = s.match(/(?:RC|AC|CR)\d{4}[A-Z]{2}-?\d{2}(\d+)(R|K|M)(\d*)/);
     if (m) {
       const base = parseFloat(m[1] + (m[3] ? '.' + m[3] : ''));
+      if (m[2] === 'K') return base * 1000;
+      if (m[2] === 'M') return base * 1e6;
+      return base;
+    }
+    m = s.match(/RMC\d{4}(\d+(?:\.\d+)?)(K|M|R)/);
+    if (m) {
+      const base = parseFloat(m[1]);
       if (m[2] === 'K') return base * 1000;
       if (m[2] === 'M') return base * 1e6;
       return base;
@@ -610,7 +618,7 @@
 
     // 6. MCU-01: BOOT0 / Strapping 引脚防悬空
     for (const net of Array.from(allNets).sort()) {
-      if (!RE_BOOT.test(net)) continue;
+      if (!RE_BOOT.test(net) || RE_NON_MCU_BOOT.test(net)) continue;
       const hasBias = resistors.some((r) => r.nets.has(net));
       if (!hasBias) {
         pushFinding({
@@ -633,6 +641,7 @@
     for (const dp of diffPairs) { diffNetSet.add(dp.netP); diffNetSet.add(dp.netN); }
     const hsNetSet = new Set();
     for (const n of allNets) {
+      if (isPowerNet(n) || isGndNet(n)) continue;
       if (diffNetSet.has(n) || RE_CLK.test(n) || RE_HS_HINT.test(n)) hsNetSet.add(n);
     }
     const hsViaSeen = new Set();
@@ -1060,6 +1069,45 @@
           fix: '在叠层管理器中确认真实层数并补齐内电层物理叠层设置。',
         });
       }
+    }
+
+    // 13.7 POUR-02: 浮空孤岛地铜皮（面积 ≥ 4 mm²，无 GND 过孔/焊盘/走线接地）
+    const gndViasIsland = vias.filter((v) => isGndNet(v.net));
+    const gndPadsIsland = pads.filter((p) => isGndNet(p.net));
+    const gndTracePts = [];
+    for (const t of traces) {
+      if (isGndNet(t.net)) {
+        gndTracePts.push({ x: t.x1, y: t.y1, layer: t.layer });
+        gndTracePts.push({ x: t.x2, y: t.y2, layer: t.layer });
+      }
+    }
+    const deadIslands = [];
+    for (const reg of regions) {
+      if (reg.kind !== 'poured' || !isGndNet(reg.net) || !reg.bbox) continue;
+      const area = (reg.bbox[2] - reg.bbox[0]) * (reg.bbox[3] - reg.bbox[1]);
+      if (area < 4.0) continue;
+      if (gndViasIsland.some((v) => pointInRegion(v.x, v.y, reg))) continue;
+      if (gndPadsIsland.some((p) => ((p.layer === reg.layer || p.layer === 12) && pointInRegion(p.x, p.y, reg)))) continue;
+      if (gndTracePts.some((pt) => pt.layer === reg.layer && pointInRegion(pt.x, pt.y, reg))) continue;
+      deadIslands.push({ reg, area });
+    }
+    deadIslands.sort((a, b) => b.area - a.area);
+    for (const { reg, area } of deadIslands.slice(0, 4)) {
+      const cx = round2((reg.bbox[0] + reg.bbox[2]) / 2);
+      const cy = round2((reg.bbox[1] + reg.bbox[3]) / 2);
+      pushFinding({
+        ruleId: 'POUR-02',
+        severity: 'P1',
+        category: 'stackup',
+        isHighSpeed: true,
+        title: `L${reg.layer} 存在浮空孤岛地铜皮（约 ${area.toFixed(1)} mm²）`,
+        target: `L${reg.layer} @ (${cx}, ${cy}) mm`,
+        nets: [reg.net],
+        targetPids: [],
+        locationMm: [cx, cy],
+        impact: '未接地的孤岛铜皮无法屏蔽干扰，反而在高频下起寄生天线/耦合片作用，容易拉差 EMC。',
+        fix: `在 (${cx}, ${cy}) mm 处补打 GND 缝合过孔连回地平面，或在铺铜设置中开启「删除孤岛」。`,
+      });
     }
 
     // 14. DFT-01: 电源轨缺少专用测试点（Info 提示）
@@ -1515,6 +1563,35 @@
     try { if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected(); } catch (_) {}
   }
 
+  function renderAiFixPrompt(result) {
+    const actionable = (result.findings || []).filter((f) => f.severity === 'P0' || f.severity === 'P1');
+    const lines = [
+      `你是资深硬件/PCB 工程师，请直接修复嘉立创 EDA 专业版工程 **${result.boardName}** 中的以下下单前体检风险（当前：照妖镜评分 **${result.score}/100**，${result.verdictText}；原生 DRC：${result.drc.executed ? (result.drc.count === 0 ? '0 错误' : result.drc.count + ' 项违规') : '未执行'}）。`,
+      '',
+      '## 必须修复清单（按优先级）',
+    ];
+    if (!actionable.length) {
+      lines.push('- 当前未检出 P0/P1 阻断项，请仅做首电限流与丝印/极性复核。');
+    } else {
+      actionable.forEach((f, idx) => {
+        const loc = f.locationMm ? ` @ (${f.locationMm[0]}, ${f.locationMm[1]}) mm` : '';
+        const nets = (f.nets && f.nets.length) ? ` [网络: ${f.nets.join(', ')}]` : '';
+        lines.push(`${idx + 1}. **[${f.severity} / ${f.ruleId}]** ${f.title}${nets}${loc}`);
+        lines.push(`   - 风险：${f.impact}`);
+        lines.push(`   - 要求：${f.fix}`);
+      });
+    }
+    lines.push(
+      '',
+      '## 验收闭环要求',
+      '1. 修改完成后执行 **工具 → 铺铜管理器 → 全部重建**；',
+      '2. 运行 **嘉立创原生严格 DRC** 确保 `0` 错误；',
+      '3. 重新打开 **下单前照妖镜** 复测，确保 `P0 = 0` 且评分显著提升；',
+      '4. 不要编造 50Ω/90Ω/100Ω 阻抗数值，如改了叠层请同步在报告注明。'
+    );
+    return lines.join('\n');
+  }
+
   function renderMarkdownReport(result) {
     const lines = [
       `# 下单前照妖镜体检报告 — ${result.boardName}`,
@@ -1659,6 +1736,7 @@
     focusFindingOnCanvas,
     clearCanvasFocus,
     renderMarkdownReport,
+    renderAiFixPrompt,
     renderShareCardCanvas,
   };
 

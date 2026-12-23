@@ -36,7 +36,9 @@ def decode_resistance_ohm(text: str) -> Optional[float]:
     """从阻值写法（4.7K / 120R / 4K7）或贴片料号（0603WAF5101T5E）解析电阻值（单位 Ω）。"""
     if not text:
         return None
-    s = str(text).strip().upper().replace("Ω", "R").replace("OHM", "R")
+    s = str(text).strip().upper()
+    s = re.sub(r"([KMR])\s*(?:Ω|OHMS?)", r"\1", s)
+    s = s.replace("OHMS", "R").replace("OHM", "R").replace("Ω", "R")
 
     # 1. 标准数值+单位：4.7K, 5.1K, 120R, 10M, 0R
     m = re.search(r"(?<![A-Z0-9])(\d+(?:\.\d+)?)\s*([KMR])(?![A-Z0-9])", s)
@@ -44,18 +46,22 @@ def decode_resistance_ohm(text: str) -> Optional[float]:
         val, unit = float(m.group(1)), m.group(2)
         return val * (1_000.0 if unit == "K" else 1_000_000.0 if unit == "M" else 1.0)
 
-    # 2. 欧洲小数记法：4K7, 5K1, 2R2
-    m2 = re.search(r"(?<![A-Z0-9])(\d+)([KMR])(\d+)(?![A-Z0-9])", s)
+    # 2. 欧洲小数记法：4K7, 5K1, 2R2（排除 5.1K5% 这类小数+公差误匹配）
+    m2 = re.search(r"(?<![A-Z0-9.])(\d+)([KMR])(\d+)(?![A-Z0-9])", s)
     if m2:
         val = float(f"{m2.group(1)}.{m2.group(3)}")
         unit = m2.group(2)
         return val * (1_000.0 if unit == "K" else 1_000_000.0 if unit == "M" else 1.0)
 
-    # 3. 常见贴片电阻料号（如 0603WAF5101T5E / 0402WGF4701TCE / RC0603FR-0710KL / RC0201JR-074K7L）
-    m_yageo = re.search(r"RC\d{4}[A-Z]{2}-\d{2}(\d+(?:\.\d+)?)([KMR])(\d*)[A-Z]?$", s)
+    # 3. 常见贴片电阻料号（如 0603WAF5101T5E / 0402WGF4701TCE / RC0603FR-0710KL / AC0603DR-07470RL）
+    m_yageo = re.search(r"(?:RC|AC|CR)\d{4}[A-Z]{2}-\d{2}(\d+(?:\.\d+)?)([KMR])(\d*)[A-Z]?$", s)
     if m_yageo:
         head, unit, tail = m_yageo.group(1), m_yageo.group(2), m_yageo.group(3)
         val = float(f"{head}.{tail}") if tail else float(head)
+        return val * (1_000.0 if unit == "K" else 1_000_000.0 if unit == "M" else 1.0)
+    m_rmc = re.search(r"RMC\d{4}(\d+(?:\.\d+)?)([KMR])", s)
+    if m_rmc:
+        val, unit = float(m_rmc.group(1)), m_rmc.group(2)
         return val * (1_000.0 if unit == "K" else 1_000_000.0 if unit == "M" else 1.0)
     m_eia4 = re.search(r"(?:WAF|WGF|WAJ|WGJ|W8F|W4F|F)(\d{3})(\d)(?:[A-Z]|$)", s)
     if m_eia4:

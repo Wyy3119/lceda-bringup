@@ -237,8 +237,9 @@ def run_highspeed_audit(
         partner_map[p["net_n"]] = p["net_p"]
 
     hs_nets: Set[str] = set(partner_map.keys())
+    power_rail_nets: Set[str] = {r["net"] for r in power_tree.get("power_rails", ())}
     for n in all_nets:
-        if not n or _is_gnd(n):
+        if not n or _is_gnd(n) or n in power_rail_nets:
             continue
         if _CLK_RE.search(n) or _HS_HINT_RE.search(n):
             hs_nets.add(n)

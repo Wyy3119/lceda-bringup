@@ -171,6 +171,7 @@
     </div>
     <div class="actions">
       <button class="primary" id="btnScan">重新体检</button>
+      <button id="btnAiFix" title="生成结构化提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">复制 AI 修复</button>
       <button id="btnClear">清高亮</button>
       <button id="btnCard">体检卡 PNG</button>
       <button id="btnMd">报告 MD</button>
@@ -342,6 +343,42 @@
 
   document.getElementById('btnScan').addEventListener('click', scan);
   document.getElementById('btnClear').addEventListener('click', () => M.clearCanvasFocus());
+  document.getElementById('btnAiFix').addEventListener('click', async (ev) => {
+    if (!lastResult) return;
+    const btn = ev.currentTarget;
+    const prompt = M.renderAiFixPrompt(lastResult);
+    let copied = false;
+    try {
+      const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
+      if (api && api.sys_Clipboard && api.sys_Clipboard.writeText) {
+        await api.sys_Clipboard.writeText(prompt);
+        copied = true;
+      }
+    } catch (_) {}
+    if (!copied && navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(prompt); copied = true; } catch (_) {}
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = prompt;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch (_) {}
+    }
+    if (copied) {
+      const old = btn.textContent;
+      btn.textContent = '已复制 ✅';
+      setTimeout(() => { btn.textContent = old; }, 1800);
+    } else {
+      const blob = new Blob([prompt], { type: 'text/markdown;charset=utf-8' });
+      await saveBlob(blob, `${lastResult.boardName}_AI修复指令.md`);
+    }
+  });
   document.getElementById('btnMd').addEventListener('click', async () => {
     if (!lastResult) return;
     const blob = new Blob([M.renderMarkdownReport(lastResult)], { type: 'text/markdown;charset=utf-8' });

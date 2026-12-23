@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.9.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.10.0.eext"
 
 
 def _find_node() -> str | None:
@@ -135,6 +135,9 @@ assert.ok(ruleIds.has('HS-07'), 'missing HS-07 split GND crossing');
 assert.strictEqual(bad.stats.planeCheckActive, true);
 assert.strictEqual(M.decodeOhm('0603WAF5101T5E'), 5100);
 assert.strictEqual(M.decodeOhm('RC0603FR-075K1L'), 5100);
+assert.strictEqual(M.decodeOhm('5.1kΩ'), 5100);
+assert.strictEqual(M.decodeOhm('RMC06035.1K5%N'), 5100);
+assert.strictEqual(M.decodeOhm('AC0603DR-07470RL'), 470);
 
 // 3. Regression: short <0.4mm jog connecting OSC_IN to pad must NOT trigger fake HS-06 stub
 const oscOk = M.buildAuditResult({
@@ -210,6 +213,24 @@ assert.ok(v09Ids.has('IF-01'), 'bare DP1/DM1 USB diff pair missed');
 assert.ok(v09Ids.has('XTAL-01'), 'XTAL-01 missing');
 assert.ok(v09Ids.has('POUR-01'), 'POUR-01 missing');
 assert.ok(v09Ids.has('STACK-01'), 'STACK-01 missing');
+
+// 6. v0.10.0 regressions: ETH_3V3 power rail excluded from HS-02, POUR-02 dead GND island, renderAiFixPrompt
+const v10 = M.buildAuditResult({
+  name: 'v10_regressions',
+  components: [{ id: 'u1', designator: 'U1', name: 'STM32', role: 'ic', x: 20, y: 20 }],
+  pads: [{ id: 'p1', designator: 'U1', padNum: '1', net: 'ETH_3V3', x: 20, y: 20 }],
+  traces: [],
+  vias: [{ id: 'v1', net: 'ETH_3V3', x: 30, y: 20, d: 0.6 }, { id: 'vg', net: 'GND', x: 2, y: 2, d: 0.6 }],
+  copperRegions: [{ net: 'GND', layer: 1, kind: 'poured', rings: [[[10, 10], [16, 10], [16, 16], [10, 16]]], bbox: [10, 10, 16, 16] }],
+  keepouts: [],
+  outlineBbox: [0, 0, 50, 40],
+  stackupOrder: [1, 2],
+  drc: { executed: true, count: 0 },
+});
+assert.ok(!v10.findings.some(f => f.ruleId === 'HS-02' && f.nets.includes('ETH_3V3')), 'ETH_3V3 power rail leaked into HS-02');
+assert.ok(v10.findings.some(f => f.ruleId === 'POUR-02'), 'POUR-02 floating GND island missed');
+const aiPrompt = M.renderAiFixPrompt(v10);
+assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建'), 'AI fix prompt missing key details');
 console.log('NODE_ENGINE_OK score=' + bad.score + ' rules=' + Array.from(ruleIds).sort().join(','));
 """
         proc = subprocess.run(
