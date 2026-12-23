@@ -6,10 +6,10 @@
 
 1. 打开 **嘉立创 EDA 专业版**（支持 `V2.2 / V3.x / V4.1+` 客户端或网页版）；
 2. 顶部菜单点击 **高级 → 扩展管理器 → 导入扩展**（旧版在「设置 → 扩展」）；
-3. 选择本仓库构建产物 `extension/dist/lceda-bringup-mirror_v0.17.0.eext` 并启用；
+3. 选择本仓库构建产物 `extension/dist/lceda-bringup-mirror_v0.18.0.eext` 并启用；
 4. 打开任意 PCB 文档，点击顶部菜单 **「照妖镜」→「一键打样前体检」**。
 
-## 核心功能（`v0.17.0`）
+## 核心功能（`v0.18.0`）
 
 - **原生 DRC 同屏反差对比**：一键同时跑嘉立创严格 DRC 与照妖镜电路/高速盲区体检，直出 **0–100 投板风险评分** 与红/黄/绿灯结论，自动读取 `TPCB_PrimitivePadHole` / 独立 `MH` 安装孔外径；
 - **人话三段式卡片 + 原理图一致性提醒（`SCH-01`）**：写清 **哪里错了 / 焊出来会怎样 / 怎么改**；只读提示工程内游离原理图（如 `Schematic1` vs `Board1_1 → Schematic1_1`）或未绑定原理图的 PCB；
@@ -25,4 +25,4 @@
 python extension/build_eext.py
 ```
 
-输出文件：`extension/dist/lceda-bringup-mirror_v0.17.0.eext`。
+输出文件：`extension/dist/lceda-bringup-mirror_v0.18.0.eext`。

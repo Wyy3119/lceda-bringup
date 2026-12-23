@@ -2,11 +2,11 @@
 
 > **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098) · [真实 AI/开源板盲测报告](docs/benchmarks/real_rev1_blind_test.md)
 
-## 原生插件：下单前照妖镜（`.eext`，`v0.17.0` 零环境即装即用）
+## 原生插件：下单前照妖镜（`.eext`，`v0.18.0` 零环境即装即用）
 
-**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.17.0.eext`](extension/dist/lceda-bringup-mirror_v0.17.0.eext)**（~64 KB、纯本地运行、零 Python/服务器依赖）：
+**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.18.0.eext`](extension/dist/lceda-bringup-mirror_v0.18.0.eext)**（~66 KB、纯本地运行、零 Python/服务器依赖）：
 
-- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.17.0.eext` 启用；
+- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.18.0.eext` 启用；
 - 在 PCB 编辑器顶部 **高级 → 照妖镜 → 一键打样前体检**，毫秒级输出 **「原生严格 DRC vs 照妖镜评分」** 红/黄/绿灯结论，自动读取 `TPCB_PrimitivePadHole` / 独立 `MH` 安装孔外径与 **`SCH-01` 游离原理图提醒**，内置 **「💰 降本」BOM 替换**（直连嘉立创系统库实时识别 `Basic Part` / `Extended Part` / 未入库料号，过滤 `C99*` 伪编号与 `QRCODE` 虚拟封装，严格区分运放/比较器，支持点击卡片画布定位、BOM 合单提示、同封装基础库一键试换与 UTF-8 CSV 导出，零假价格）、**多策略协调试修引擎**（`HS-02` / `IF-01` / `HS-08` / `POUR-02` / `HS-03` 两阶段 `➕ 补 100nF`）与 **可执行「AI 修复」脚本**（含 `XTAL-01` 目标主控引脚坐标）；
 - `v0.17.0` 已在 **11 块他人公开开源/AI `.eprj3` 工程副本**上完成嘉立创 `V4.1.128` 无头实测（修复 `POURED 10 mil` 比例、`'R'` 板框方向与 `TL072 ≠ LM393` 后：`open-emg` 命中 **5 种基础库直替覆盖 34 颗元件**、`volti` 命中 **2 直替 + 2 安全平替**、`c99Leaks=0`、`eth-bridge` 检出真实 `HS-07` 跨分割、9 处真实 `POUR-02` 避障点 100% 吻合），详见 [11 块工程 BOM 降本与几何回归报告](docs/benchmarks/real_bom_costdown_v0.17.0.md)、[v0.15.0 历史试修报告](docs/benchmarks/real_board_repair_v0.15.0.md) 与 [60+ 块盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
 

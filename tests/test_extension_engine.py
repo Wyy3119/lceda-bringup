@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.17.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.18.0.eext"
 
 
 def _find_node() -> str | None:
@@ -757,6 +757,61 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(focusOk, true);
   assert.deepStrictEqual(bomSelected, ['u41']);
   assert.strictEqual(bomZoomed, true);
+
+  // 17. v0.18.0: POUR-02 true shoelace area, thermal cutout connectivity, XTAL-01 single-pin highlight, voltage derating guard, advisory self-echo filter
+  const lShape = {
+    bbox: [0, 0, 4, 4],
+    rings: [[[0, 0], [4, 0], [4, 0.5], [0.5, 0.5], [0.5, 4], [0, 4]]],
+  };
+  assert.ok(M.regionAreaMm2(lShape) < 4.0, 'L-shape shoelace area must be <4 mm2 even though bbox is 16 mm2');
+  const pourWithThermalHole = {
+    bbox: [0, 0, 10, 10],
+    rings: [
+      [[0, 0], [10, 0], [10, 10], [0, 10]],
+      [[4.5, 4.5], [5.5, 4.5], [5.5, 5.5], [4.5, 5.5]],
+    ],
+  };
+  assert.strictEqual(M.isGndElementConnectedToRegion(5.0, 5.0, pourWithThermalHole, 0.5), true, 'GND via inside small <=2.4mm thermal cutout must count as connected');
+  assert.ok(xtalFar.targetPids.includes('y1') && xtalFar.targetPids.includes('p1') && !xtalFar.targetPids.includes('u1'), 'XTAL-01 should select crystal + exact MCU pin, not entire giant U1 package');
+  assert.strictEqual(M.parseVoltageV('容值:100nF;额定电压:50V;'), 50);
+  assert.strictEqual(M.parseVoltageV('容值:100nF;额定电压:16V;'), 16);
+  const derateEda = {
+    lib_Device: {
+      searchByProperties: async ({ supplierId }) => {
+        if (supplierId === 'C85858') return [{ uuid: 'c50', name: '100nF', footprintName: '0402', description: '容值:100nF;额定电压:50V;', otherProperty: { 'Supplier Part': 'C85858', 'JLCPCB Part Class': 'Extended Part' } }];
+        if (supplierId === 'C1525') return [{ uuid: 'c16', name: 'CL05B104KO5NNNC', manufacturerId: 'CL05B104KO5NNNC', footprintName: '0402', description: '容值:100nF;额定电压:16V;', otherProperty: { 'Supplier Part': 'C1525', 'JLCPCB Part Class': 'Basic Part' } }];
+        if (supplierId === 'C67473') return [{ uuid: 't72', name: 'TL072CDR', manufacturerId: 'TL072CDR', footprintName: 'SOP-8', otherProperty: { 'Supplier Part': 'C67473', 'JLCPCB Part Class': 'Extended Part' } }];
+        return [];
+      },
+      search: async (kw) => {
+        if (/TL072|TL082/i.test(kw)) return [
+          { uuid: 't72', name: 'TL072CDR', manufacturerId: 'TL072CDR', footprintName: 'SOP-8', otherProperty: { 'Supplier Part': 'C67473', 'JLCPCB Part Class': 'Extended Part' } },
+          { uuid: 't82', name: 'TL082CDR', manufacturerId: 'TL082CDR', footprintName: 'SOP-8', otherProperty: { 'Supplier Part': 'C9385', 'JLCPCB Part Class': 'Extended Part' } },
+        ];
+        return [];
+      },
+    },
+  };
+  const dRep = await M.scanBomCostDown({
+    components: [
+      { id: 'c1', designator: 'C1', name: '100nF', supplierId: 'C85858', footprint: 'C0402', role: 'capacitor' },
+      { id: 'u41', designator: 'U41', name: 'TL072CDR', mpn: 'TL072CDR', supplierId: 'C67473', footprint: 'SOP-8', role: 'ic' },
+    ],
+  }, derateEda);
+  const c50Item = dRep.items.find(i => i.currentSupplierId === 'C85858');
+  assert.strictEqual(c50Item.status, 'review_alt', '50V -> 16V capacitor must downgrade to review_alt warning instead of silent swap');
+  assert.ok(c50Item.note.includes('50V') && c50Item.note.includes('16V'));
+  const t72Item = dRep.items.find(i => i.currentSupplierId === 'C67473');
+  assert.ok(!t72Item.advisoryAlts.some(a => a.supplierId === 'C67473'), 'advisoryAlts must not echo current supplierId');
+  let selectedLayer = null;
+  const fPour = { ruleId: 'POUR-02', nets: ['GND'], targetPids: [], locationMm: [5, 5] };
+  Object.defineProperty(fPour, '_islandLayer', { value: 2 });
+  Object.defineProperty(fPour, '_islandBbox', { value: [2, 2, 8, 8] });
+  await M.focusFindingOnCanvas(fPour, {
+    pcb_Layer: { selectLayer: async (l) => { selectedLayer = l; return true; } },
+    dmt_EditorControl: { zoomToRegion: async () => true },
+  });
+  assert.strictEqual(selectedLayer, 2, 'focusFindingOnCanvas must switch active layer for POUR-02');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
