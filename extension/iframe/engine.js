@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.16.0';
+  const VERSION = '0.16.1';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -2471,8 +2471,9 @@
       drcAfterSummaries: initDrc ? initDrc.summaries : [],
     };
 
-    // 1. 优先离线克隆板上已有 100 nF/C* 电容库引用（兼容 uuid 对象解包）；若无则检索系统库 C14663 (100nF 0603)
-    let libRef = null;
+    // 1. 准备两档器件候选：Stage A 优先离线克隆板上已有 100nF/C*（解包 uuid.uuid）；Stage B 空间紧凑时自动降级更小的 0402 基础库 C1525
+    const stages = [];
+    let cloneRef = null;
     try {
       const existing = (await api.pcb_PrimitiveComponent.getAll()) || [];
       const refCap = existing.find((c) => {
@@ -2483,105 +2484,122 @@
       if (refCap && refCap.getState_Component) {
         const rc = refCap.getState_Component();
         const uStr = rc && (typeof rc.uuid === 'string' ? rc.uuid : (rc.uuid && rc.uuid.uuid));
-        if (rc && rc.libraryUuid && uStr) libRef = { libraryUuid: rc.libraryUuid, uuid: uStr };
+        if (rc && rc.libraryUuid && uStr) cloneRef = { libraryUuid: rc.libraryUuid, uuid: uStr };
       }
     } catch (_) {}
-    if (!libRef && api.lib_Device && api.lib_Device.searchByProperties && api.lib_LibrariesList && api.lib_LibrariesList.getSystemLibraryUuid) {
+    if (cloneRef) {
+      stages.push({ label: '同款100nF', ref: cloneRef, radii: [2.2, 2.9, 3.6, 4.4, 5.2], clearMm: 1.4 });
+    }
+    if (api.lib_Device && api.lib_Device.searchByProperties && api.lib_LibrariesList && api.lib_LibrariesList.getSystemLibraryUuid) {
       try {
-        const devs = await api.lib_Device.searchByProperties({ supplierId: 'C14663' }, undefined, undefined, undefined, 3, 1);
         const sysUuid = await api.lib_LibrariesList.getSystemLibraryUuid();
-        if (devs && devs[0] && devs[0].uuid && sysUuid) libRef = { libraryUuid: sysUuid, uuid: devs[0].uuid };
+        if (sysUuid) {
+          const d0402 = await api.lib_Device.searchByProperties({ supplierId: 'C1525' }, undefined, undefined, undefined, 2, 1);
+          if (d0402 && d0402[0] && d0402[0].uuid) {
+            stages.push({ label: '0402基础库C1525', ref: { libraryUuid: sysUuid, uuid: d0402[0].uuid }, radii: [2.0, 2.6, 3.2, 3.9, 4.6, 5.4, 6.3, 7.2], clearMm: 1.05 });
+          } else if (!cloneRef) {
+            const d0603 = await api.lib_Device.searchByProperties({ supplierId: 'C14663' }, undefined, undefined, undefined, 2, 1);
+            if (d0603 && d0603[0] && d0603[0].uuid) {
+              stages.push({ label: '0603基础库C14663', ref: { libraryUuid: sysUuid, uuid: d0603[0].uuid }, radii: [2.2, 2.9, 3.6, 4.4, 5.2, 6.2], clearMm: 1.25 });
+            }
+          }
+        }
       } catch (_) {}
     }
-    if (!libRef) {
-      tx.skipped.push('未找到可克隆的板上电容或系统库 C14663（半离线环境请先手动放置一颗 100 nF）');
+    if (!stages.length) {
+      tx.skipped.push('未找到可克隆的板上电容或系统库 C1525/C14663（半离线环境请先手动放置一颗 100 nF）');
       return tx;
     }
 
     const candidateLayers = destLayer === 1 ? [1, 2] : [2, 1];
     let solved = false;
-    for (const candLayer of candidateLayers) {
-      const spots = findSafeSpotsNear(dx, dy, [2.2, 2.9, 3.6, 4.4, 5.2], board, 1.5, null, 6, candLayer);
-      let layerTries = 0;
-      for (const spot of spots) {
-        if (layerTries >= 3) break;
-        if ((board.traces || []).length) {
-          if (candLayer === destLayer && !buildCapRouteOptions(spot[0], spot[1], dx, dy, candLayer, pwrNet, board, null)) continue;
-          if (candLayer !== destLayer) {
+    stageLoop:
+    for (const st of stages) {
+      for (const candLayer of candidateLayers) {
+        const rawSpots = findSafeSpotsNear(dx, dy, st.radii, board, st.clearMm, null, 12, candLayer);
+        // 优先尝试 JS 预检净空位；若预检全空，放行最近 3 个空位交由真实原生 DRC 判决（防纯 JS 近似过度拦截）
+        const cleanSpots = [];
+        for (const spot of rawSpots) {
+          if (!(board.traces || []).length) { cleanSpots.push(spot); continue; }
+          if (candLayer === destLayer && buildCapRouteOptions(spot[0], spot[1], dx, dy, candLayer, pwrNet, board, null)) {
+            cleanSpots.push(spot);
+          } else if (candLayer !== destLayer) {
             const vSpots = findSafeSpotsNear(spot[0], spot[1], [0.8, 1.2, 1.6], board, 0.42, null, 2, candLayer);
-            if (!vSpots.some((vpt) => buildCapRouteOptions(spot[0], spot[1], vpt[0], vpt[1], candLayer, pwrNet, board, null) && buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, board, null))) continue;
-          }
-        }
-        layerTries++;
-        const angDeg = Math.round(((Math.atan2(dy - spot[1], dx - spot[0]) * 180) / Math.PI + 360) % 360 / 90) * 90 % 360;
-        const grp = { createdCompIds: [], createdViaIds: [], createdLineIds: [], deletedLines: [], movedComponents: [], modifiedPours: [], modifiedLines: [] };
-        try {
-          const nc = await api.pcb_PrimitiveComponent.create(libRef, candLayer, spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, angDeg, false);
-          const cid = primIdOf(nc);
-          if (!cid) continue;
-          grp.createdCompIds.push(cid);
-          const cDes = safeGet(nc, 'getState_Designator', 'designator') || 'C*';
-          const pins = (api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId ? (await api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cid)) : []) || [];
-          if (pins.length >= 2) {
-            // 让距离目标电源脚最近的焊盘接 pwrNet，另一端接 GND
-            const pinInfo = pins.slice(0, 2).map((p) => ({
-              id: primIdOf(p),
-              x: (Number(safeGet(p, 'getState_X', 'x')) || 0) * MIL_TO_MM,
-              y: (Number(safeGet(p, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
-            }));
-            pinInfo.sort((a, b) => dist(a.x, a.y, dx, dy) - dist(b.x, b.y, dx, dy));
-            const pPwr = pinInfo[0], pGnd = pinInfo[1];
-            if (pPwr.id) await api.pcb_PrimitivePad.modify(pPwr.id, { net: pwrNet });
-            if (pGnd.id) await api.pcb_PrimitivePad.modify(pGnd.id, { net: 'GND' });
-            if (api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.create) {
-              if (candLayer !== destLayer && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                const vSpots = findSafeSpotsNear(pPwr.x, pPwr.y, [0.8, 1.2, 1.6], board, 0.42, cDes, 1, candLayer);
-                const vpt = vSpots[0] || [pPwr.x, pPwr.y];
-                const s1 = buildCapRouteOptions(pPwr.x, pPwr.y, vpt[0], vpt[1], candLayer, pwrNet, board, cDes) || [[pPwr.x, pPwr.y, vpt[0], vpt[1]]];
-                for (const [ax, ay, bx, by] of s1) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, candLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
-                const pv = await api.pcb_PrimitiveVia.create(pwrNet, vpt[0] / MIL_TO_MM, vpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
-                const pvid = primIdOf(pv); if (pvid) grp.createdViaIds.push(pvid);
-                const s2 = buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, board, cDes) || [[vpt[0], vpt[1], dx, dy]];
-                for (const [ax, ay, bx, by] of s2) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, destLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
-              } else {
-                const segs = buildCapRouteOptions(pPwr.x, pPwr.y, dx, dy, candLayer, pwrNet, board, cDes) || [[pPwr.x, pPwr.y, dx, dy]];
-                for (const [ax, ay, bx, by] of segs) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, candLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
-              }
-              if (api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
-                const gSpots = findSafeSpotsNear(pGnd.x, pGnd.y, [0.9, 1.3, 1.7], board, 0.42, cDes, 1, candLayer);
-                const gpt = gSpots[0] || [pGnd.x + ((pGnd.x - dx) / (Math.hypot(pGnd.x - dx, pGnd.y - dy) || 1)) * 0.9, pGnd.y + ((pGnd.y - dy) / (Math.hypot(pGnd.x - dx, pGnd.y - dy) || 1)) * 0.9];
-                const gl = await api.pcb_PrimitiveLine.create('GND', candLayer, pGnd.x / MIL_TO_MM, pGnd.y / MIL_TO_MM, gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM);
-                const glid = primIdOf(gl); if (glid) grp.createdLineIds.push(glid);
-                const gv = await api.pcb_PrimitiveVia.create('GND', gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
-                const gvid = primIdOf(gv); if (gvid) grp.createdViaIds.push(gvid);
-              }
+            if (vSpots.some((vpt) => buildCapRouteOptions(spot[0], spot[1], vpt[0], vpt[1], candLayer, pwrNet, board, null) && buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, board, null))) {
+              cleanSpots.push(spot);
             }
           }
-          if (api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
-            try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
-          }
-          const chk = await checkDrcCount(api);
-          const nextGeom = nonNetlistCount(chk);
-          if (chk && nextGeom > baseGeomErr) {
+        }
+        const testSpots = (cleanSpots.length ? cleanSpots : rawSpots).slice(0, 3);
+        for (const spot of testSpots) {
+          const angDeg = Math.round(((Math.atan2(dy - spot[1], dx - spot[0]) * 180) / Math.PI + 360) % 360 / 90) * 90 % 360;
+          const grp = { createdCompIds: [], createdViaIds: [], createdLineIds: [], deletedLines: [], movedComponents: [], modifiedPours: [], modifiedLines: [] };
+          try {
+            const nc = await api.pcb_PrimitiveComponent.create(st.ref, candLayer, spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, angDeg, false);
+            const cid = primIdOf(nc);
+            if (!cid) continue;
+            grp.createdCompIds.push(cid);
+            const cDes = safeGet(nc, 'getState_Designator', 'designator') || 'C*';
+            const pins = (api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId ? (await api.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cid)) : []) || [];
+            if (pins.length >= 2) {
+              const pinInfo = pins.slice(0, 2).map((p) => ({
+                id: primIdOf(p),
+                x: (Number(safeGet(p, 'getState_X', 'x')) || 0) * MIL_TO_MM,
+                y: (Number(safeGet(p, 'getState_Y', 'y')) || 0) * MIL_TO_MM,
+              }));
+              pinInfo.sort((a, b) => dist(a.x, a.y, dx, dy) - dist(b.x, b.y, dx, dy));
+              const pPwr = pinInfo[0], pGnd = pinInfo[1];
+              if (pPwr.id) await api.pcb_PrimitivePad.modify(pPwr.id, { net: pwrNet });
+              if (pGnd.id) await api.pcb_PrimitivePad.modify(pGnd.id, { net: 'GND' });
+              if (api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.create) {
+                if (candLayer !== destLayer && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
+                  const vSpots = findSafeSpotsNear(pPwr.x, pPwr.y, [0.8, 1.2, 1.6], board, 0.42, cDes, 1, candLayer);
+                  const vpt = vSpots[0] || [pPwr.x, pPwr.y];
+                  const s1 = buildCapRouteOptions(pPwr.x, pPwr.y, vpt[0], vpt[1], candLayer, pwrNet, board, cDes) || [[pPwr.x, pPwr.y, vpt[0], vpt[1]]];
+                  for (const [ax, ay, bx, by] of s1) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, candLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
+                  const pv = await api.pcb_PrimitiveVia.create(pwrNet, vpt[0] / MIL_TO_MM, vpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
+                  const pvid = primIdOf(pv); if (pvid) grp.createdViaIds.push(pvid);
+                  const s2 = buildCapRouteOptions(vpt[0], vpt[1], dx, dy, destLayer, pwrNet, board, cDes) || [[vpt[0], vpt[1], dx, dy]];
+                  for (const [ax, ay, bx, by] of s2) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, destLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
+                } else {
+                  const segs = buildCapRouteOptions(pPwr.x, pPwr.y, dx, dy, candLayer, pwrNet, board, cDes) || [[pPwr.x, pPwr.y, dx, dy]];
+                  for (const [ax, ay, bx, by] of segs) { const ln = await api.pcb_PrimitiveLine.create(pwrNet, candLayer, ax / MIL_TO_MM, ay / MIL_TO_MM, bx / MIL_TO_MM, by / MIL_TO_MM, 0.30 / MIL_TO_MM); const lid = primIdOf(ln); if (lid) grp.createdLineIds.push(lid); }
+                }
+                if (api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
+                  const gSpots = findSafeSpotsNear(pGnd.x, pGnd.y, [0.9, 1.3, 1.7], board, 0.42, cDes, 1, candLayer);
+                  const gpt = gSpots[0] || [pGnd.x + ((pGnd.x - dx) / (Math.hypot(pGnd.x - dx, pGnd.y - dy) || 1)) * 0.9, pGnd.y + ((pGnd.y - dy) / (Math.hypot(pGnd.x - dx, pGnd.y - dy) || 1)) * 0.9];
+                  const gl = await api.pcb_PrimitiveLine.create('GND', candLayer, pGnd.x / MIL_TO_MM, pGnd.y / MIL_TO_MM, gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM);
+                  const glid = primIdOf(gl); if (glid) grp.createdLineIds.push(glid);
+                  const gv = await api.pcb_PrimitiveVia.create('GND', gpt[0] / MIL_TO_MM, gpt[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
+                  const gvid = primIdOf(gv); if (gvid) grp.createdViaIds.push(gvid);
+                }
+              }
+            }
+            if (api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
+              try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
+            }
+            const chk = await checkDrcCount(api);
+            const nextGeom = nonNetlistCount(chk);
+            if (chk && nextGeom > baseGeomErr) {
+              await rollbackGroup(api, grp);
+              tx.attempts.push(`补 ${st.label} [L${candLayer} (${spot[0]},${spot[1]})]: 几何/连接 DRC ${baseGeomErr}→${nextGeom} 已回退`);
+              continue;
+            }
+            tx.createdCompIds.push(...grp.createdCompIds);
+            tx.createdViaIds.push(...grp.createdViaIds);
+            tx.createdLineIds.push(...grp.createdLineIds);
+            tx.rebuiltPours = true;
+            tx.drcAfter = chk ? chk.count : tx.drcBefore;
+            tx.drcAfterSummaries = chk ? chk.summaries : tx.drcAfterSummaries;
+            tx.actions.push(`[已补电容 ${cDes} · ${st.label}] 在 ${finding.destLabel} 旁 L${candLayer} (${spot[0]}, ${spot[1]}) mm 放置 100 nF + 连线 ${grp.createdLineIds.length} 段 + 过孔 ${grp.createdViaIds.length} 颗（零几何冲突！提示：请在原理图同步并联补画一颗 100 nF 以消除网表差异）`);
+            solved = true;
+            break stageLoop;
+          } catch (e) {
             await rollbackGroup(api, grp);
-            tx.attempts.push(`补 100nF [L${candLayer} (${spot[0]},${spot[1]})]: 几何/连接 DRC ${baseGeomErr}→${nextGeom} 已回退`);
-            continue;
+            tx.attempts.push(`补 ${st.label} [L${candLayer} (${spot[0]},${spot[1]})]: 异常已回退（${String(e).slice(0, 28)}）`);
           }
-          tx.createdCompIds.push(...grp.createdCompIds);
-          tx.createdViaIds.push(...grp.createdViaIds);
-          tx.createdLineIds.push(...grp.createdLineIds);
-          tx.rebuiltPours = true;
-          tx.drcAfter = chk ? chk.count : tx.drcBefore;
-          tx.drcAfterSummaries = chk ? chk.summaries : tx.drcAfterSummaries;
-          tx.actions.push(`[已补电容 ${cDes}] 在 ${finding.destLabel} 旁 L${candLayer} (${spot[0]}, ${spot[1]}) mm 放置 100 nF + 连线 ${grp.createdLineIds.length} 段 + 过孔 ${grp.createdViaIds.length} 颗（零几何冲突！提示：请在原理图同步并联补画一颗 100 nF 以消除网表差异）`);
-          solved = true;
-          break;
-        } catch (e) {
-          await rollbackGroup(api, grp);
-          tx.attempts.push(`补 100nF [L${candLayer} (${spot[0]},${spot[1]})]: 异常已回退（${String(e).slice(0, 28)}）`);
         }
       }
-      if (solved) break;
     }
     if (!solved) {
       tx.skipped.push(`HS-03 ${finding.destLabel}：周边 L1/L2 未找到零几何冲突的补电容空位（已尝试 ${tx.attempts.length} 处）`);
@@ -2817,6 +2835,8 @@
     { re: /^(TJA1050|MCP2551)/i, alts: ['SIT1050T', 'TJA1050T'], note: '5V CAN 收发器平替：核对 SOP-8 引脚、终端电阻与波特率' },
     { re: /^SN65HVD230/i, alts: ['SIT65HVD230'], note: '3.3V CAN 收发器平替：核对 SOP-8 引脚与低功耗/斜率控制模式' },
     { re: /^STM32F103C8T6/i, alts: ['GD32F103C8T6', 'APM32F103CBT6'], crossPkg: true, note: '国产 Cortex-M3 替代候选：虽多为 LQFP-48，但主频/ADC/Flash/调试兼容性需固件实测，不可盲换' },
+    { re: /^CH340G/i, alts: ['CH340C'], crossPkg: true, note: '内置时钟免晶振：可省 1 颗 12MHz 晶振 + 2 颗 22pF 电容（注意第 9 脚 XI 改为悬空/核对引脚定义）' },
+    { re: /^(LM393|LM358|LM324|LM2904|NE5532|TL072|TL082)/i, alts: ['LM393DR2G', 'LM358', 'LM324'], note: '优先核验同封装基础库运放/比较器（确认供电范围、输入共模与输出类型）' },
     { re: /^LM2596/i, alts: ['LM2596S-5.0', 'XL1509-5.0E1'], note: '降压 DCDC 核验基础库同封装版本；跨型号需复核频率与电感/续流管' },
   ];
 
@@ -2904,7 +2924,7 @@
       if (c.id) g.compIds.push(c.id);
     }
 
-    const list = Array.from(groups.values()).slice(0, 25);
+    const list = Array.from(groups.values()).slice(0, 40);
     const items = [];
     let basicCount = 0, extendedCount = 0, notFoundCount = 0, dropInCount = 0, reviewAltCount = 0;
 
