@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.11.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.11.1.eext"
 
 
 def _find_node() -> str | None:
@@ -248,7 +248,7 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
 (async () => {
   const state = {
     vias: new Map(),
-    comps: new Map([['c1', { id: 'c1', x: 45 / M.MIL_TO_MM, y: 20 / M.MIL_TO_MM, rot: 90, locked: false }]]),
+    comps: new Map([['c1', { id: 'c1', x: 45 / M.MIL_TO_MM, y: 20 / M.MIL_TO_MM, rot: 90, locked: true }]]),
     rebuilt: 0,
     saved: 0,
   };
@@ -267,6 +267,7 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
         if (opts.x != null) c.x = opts.x;
         if (opts.y != null) c.y = opts.y;
         if (opts.rotation != null) c.rot = opts.rotation;
+        if (opts.primitiveLock != null) c.locked = opts.primitiveLock;
         return true;
       },
     },
@@ -282,7 +283,7 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
     pads: [{ id: 'p1', designator: 'U1', padNum: '1', net: 'ETH_3V3', x: 20, y: 20 }, { id: 'p2', designator: 'C1', padNum: '1', net: 'ETH_3V3', x: 45, y: 20 }, { id: 'p3', designator: 'C1', padNum: '2', net: 'GND', x: 46, y: 20 }],
     traces: [],
     vias: [{ id: 'vhs', net: 'CLK_100M', x: 30, y: 30, d: 0.6 }, { id: 'vg', net: 'GND', x: 2, y: 2, d: 0.6 }],
-    copperRegions: [],
+    copperRegions: [{ net: 'GND', layer: 1, kind: 'poured', rings: [[[10, 10], [16, 10], [16, 16], [10, 16]]], bbox: [10, 10, 16, 16] }],
     keepouts: [],
     outlineBbox: [0, 0, 60, 40],
     stackupOrder: [1, 2],
@@ -290,15 +291,17 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   };
   const origX = state.comps.get('c1').x;
   const tx = await M.applyPreviewFixes(M.buildAuditResult(origBoard), origBoard, mockEda);
-  assert.strictEqual(tx.createdViaIds.length, 1, 'should add 1 GND stitching via');
-  assert.strictEqual(tx.movedComponents.length, 1, 'should preview-move C1 near U1.1');
+  assert.strictEqual(tx.createdViaIds.length, 2, 'should add 2 GND vias (HS-02 + POUR-02)');
+  assert.strictEqual(tx.movedComponents.length, 1, 'should preview-unlock and move locked C1 near U1.1');
+  assert.strictEqual(tx.movedComponents[0].wasLocked, true);
   assert.strictEqual(state.saved, 0, 'preview MUST NOT auto-save');
   assert.ok(state.comps.get('c1').x !== origX, 'C1 should have moved in preview');
   const rb = await M.rollbackPreviewFixes(tx, mockEda);
-  assert.strictEqual(rb.deletedVias, 1, 'rollback must delete created via');
+  assert.strictEqual(rb.deletedVias, 2, 'rollback must delete both created vias');
   assert.strictEqual(rb.restoredComps, 1, 'rollback must restore moved C1');
   assert.strictEqual(state.vias.size, 0, 'all temp vias must be gone after rollback');
   assert.strictEqual(state.comps.get('c1').x, origX, 'C1 must return to exact original coordinate');
+  assert.strictEqual(state.comps.get('c1').locked, true, 'C1 must be re-locked on rollback');
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
   console.log('NODE_ENGINE_OK score=' + bad.score + ' tx_vias=' + tx.createdViaIds.length + ' tx_moves=' + tx.movedComponents.length);

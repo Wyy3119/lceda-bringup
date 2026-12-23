@@ -410,10 +410,10 @@
       const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
       if (api) {
         lastBoard = await M.extractBoardFromEda(api, false);
-        lastResult = M.buildAuditResult(lastBoard);
         if (pendingTx.drcAfter != null) {
-          lastResult.drc = { executed: true, count: pendingTx.drcAfter, summaries: [], error: null };
+          lastBoard.drc = { executed: true, count: pendingTx.drcAfter, summaries: pendingTx.drcAfterSummaries || [], error: null };
         }
+        lastResult = M.buildAuditResult(lastBoard);
       }
       render();
     } catch (err) {
