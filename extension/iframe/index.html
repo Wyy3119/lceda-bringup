@@ -47,7 +47,7 @@
   .brand { display: flex; flex-direction: column; }
   .brand strong { font-size: 15px; letter-spacing: -0.01em; }
   .brand span { font-size: 11px; color: var(--muted); }
-  .actions { display: flex; gap: 5px; flex-wrap: nowrap; }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
   button {
     appearance: none;
     border: 1px solid var(--border);
@@ -190,6 +190,7 @@
       <button class="primary" id="btnScan">体检</button>
       <button id="btnAutoFix" title="仅执行无破坏安全修（删除孤岛/重建覆铜/纯净空位补 GND 孔/电源线安全加粗），密板需拆线处绝不硬塞，支持审核后保存或一键回退">试修</button>
       <button id="btnBom" style="border-color:#059669;color:#059669;background:#ECFDF5" title="【真省钱·不碰走线】直连嘉立创系统库识别基础库/扩展库/未入库物料，支持同封装基础库一键试换与 CSV 导出（零假价格）">降本</button>
+      <button id="btnBringup" style="border-color:#2563EB;color:#2563EB;background:#EFF6FF" title="【焊后测板·排障】自动生成防冒烟点测单（推荐红黑表笔焊盘）+ 输入故障症状画布高亮排查嫌疑器件（与 iBOM 焊接清单互补）">点测</button>
       <button id="btnAiFix" title="生成含真实 ID 与 DRC 自动回滚脚本的提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">AI 修复</button>
       <button id="btnClear">清高亮</button>
       <button id="btnCard">体检卡</button>
@@ -215,7 +216,23 @@
   let pendingTx = null;
   let bomReport = null;
   let pendingBomTx = null;
+  let bringupPlan = null;
+  let traceResult = null;
+  let traceQuery = '';
+  let probeStatus = {};
   let activeFilter = 'ALL';
+
+  function loadProbeStatus(boardName) {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem('lceda_bringup_probe_' + (boardName || 'pcb'));
+      probeStatus = raw ? JSON.parse(raw) : {};
+    } catch (_) { probeStatus = {}; }
+  }
+  function saveProbeStatus(boardName) {
+    try {
+      if (window.localStorage) window.localStorage.setItem('lceda_bringup_probe_' + (boardName || 'pcb'), JSON.stringify(probeStatus));
+    } catch (_) {}
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -526,8 +543,153 @@
     }
   }
 
+  function renderBringupView() {
+    if (!bringupPlan) return;
+    const p = bringupPlan;
+    const statusBadge = (id) => {
+      const st = probeStatus[id];
+      return `<span style="display:flex;gap:4px">
+        <button class="pb-mark" data-step="${esc(id)}" data-st="PASS" style="padding:2px 6px;${st === 'PASS' ? 'background:#059669;color:#fff;border-color:#059669' : ''}">过</button>
+        <button class="pb-mark" data-step="${esc(id)}" data-st="FAIL" style="padding:2px 6px;${st === 'FAIL' ? 'background:#DC2626;color:#fff;border-color:#DC2626' : ''}">挂</button>
+      </span>`;
+    };
+    const quickChips = ['3V3 短路', '5V 没电', 'USB 不识别', 'I2C 无响应', '晶振不起振']
+      .map((q) => `<span class="pill trace-chip" data-q="${esc(q)}">${esc(q)}</span>`).join('');
+    let traceHtml = '';
+    if (traceResult && traceResult.query) {
+      const tr = traceResult;
+      const chainTxt = tr.chain.length ? tr.chain.map((lk) => `${lk.fromNet} → ${lk.designator} → ${lk.toNet}`).join(' | ') : '';
+      const suspHtml = tr.suspects.length ? tr.suspects.map((s, i) => `
+        <div class="card trace-susp ${i === 0 ? 'P0' : 'P1'}" data-idx="${i}" style="margin-top:6px">
+          <div class="card-hd"><span class="badge ${i === 0 ? 'P0' : 'P1'}">#${i + 1}</span><span class="title">${esc(s.label)}</span><span class="rule">${esc(s.matchedNets.slice(0, 2).join('/'))}</span></div>
+          <div class="row">${esc(s.reason)}</div>
+          <div class="loc">📍 点击画布定位 ${esc(s.designator)}${s.probePadNum ? '.' + esc(s.probePadNum) : ''} (${s.x}, ${s.y}) mm</div>
+        </div>`).join('') : '<div class="row" style="color:#64748B">未匹配到关联器件。</div>';
+      const warnHtml = tr.findings.length ? `<div class="row" style="margin-top:6px;color:#B45309"><b>关联体检告警：</b>${tr.findings.map((f) => `[${esc(f.ruleId)}] ${esc(f.title)}`).join('；')}</div>` : '';
+      traceHtml = `<div class="review-bar" style="background:#EFF6FF;border-color:#93C5FD;color:#1E3A8A">
+        <div class="rb-hd">🧭 反查：${esc(tr.query)}（${esc(tr.modeLabel)}）</div>
+        ${tr.targetNets.length ? `<div class="row"><b>涉及网络：</b>${esc(tr.targetNets.join('、'))}</div>` : ''}
+        ${chainTxt ? `<div class="row"><b>供电主干：</b>${esc(chainTxt)}</div>` : ''}
+        ${tr.probe ? `<div class="row"><button class="probe-focus" data-kind="trace-probe" style="border-color:#2563EB;color:#2563EB">📍 红笔测点：${esc(tr.probe.label)}</button></div>` : ''}
+        <ul style="margin:6px 0">${tr.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
+        ${warnHtml}
+        ${suspHtml}
+      </div>`;
+    }
+    const s0Html = p.stage0.length ? p.stage0.map((s, i) => `
+      <div class="card ${probeStatus[s.stepId] === 'FAIL' ? 'P0' : (probeStatus[s.stepId] === 'PASS' ? 'INFO' : 'P1')}" style="cursor:default">
+        <div class="card-hd" style="justify-content:space-between">
+          <div><span class="badge P1">${esc(s.stepId)}</span> <span class="title">${esc(s.net)} 断电测短路</span></div>
+          ${statusBadge(s.stepId)}
+        </div>
+        <div class="row">${esc(s.action)}（合格：${esc(s.criteria)}）</div>
+        ${s.suspects.length ? `<div class="row"><b>若短路先查：</b>${s.suspects.map((x) => esc(x.label)).join(' → ')}</div>` : ''}
+        <div class="loc" style="display:flex;gap:8px;flex-wrap:wrap">
+          ${s.probe ? `<button class="probe-focus" data-kind="s0" data-idx="${i}">🔴 红笔：${esc(s.probe.label)}</button>` : '<span>未找到合适焊盘</span>'}
+          ${s.gndProbe ? `<button class="probe-focus" data-kind="gnd">⚫ 黑笔：${esc(s.gndProbe.label)}</button>` : ''}
+        </div>
+      </div>`).join('') : '<div class="row" style="color:#64748B">当前板未识别出电源轨网络。</div>';
+
+    const s1Html = p.stage1.map((s, i) => `
+      <div class="card ${probeStatus[s.stepId] === 'FAIL' ? 'P0' : 'INFO'}" style="cursor:default">
+        <div class="card-hd" style="justify-content:space-between">
+          <div><span class="badge INFO">${esc(s.stepId)}</span> <span class="title">${esc(s.net)} → ${esc(s.expected)}</span></div>
+          ${statusBadge(s.stepId)}
+        </div>
+        <div class="row">${esc(s.action)}</div>
+        ${s.probe ? `<div class="loc"><button class="probe-focus" data-kind="s1" data-idx="${i}">🔴 红笔定位：${esc(s.probe.label)}</button></div>` : ''}
+      </div>`).join('');
+
+    const s2Html = p.stage2.map((s) => `
+      <div class="card INFO" style="cursor:default">
+        <div class="card-hd"><span class="badge INFO">${esc(s.stepId)}</span> <span class="title">${esc(s.topic)}</span></div>
+        <div class="row"><b>对象：</b>${esc(s.targets.join(', '))}</div>
+        <div class="row">${esc(s.action)}</div>
+      </div>`).join('');
+
+    app.innerHTML = `
+      <div class="punch" style="gap:6px">
+        <span style="font-size:11px;flex:1">⚡ 焊后防冒烟点测 + 故障反查（焊接勾选推荐搭配开源 iBOM）</span>
+        <button id="btnExportPlanMd" style="background:#fff;color:#2563EB;border-color:#2563EB">导出单</button>
+        <button id="btnBackFromBringup" style="background:#fff;color:#0F172A">返回体检</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:6px">
+        <input id="traceInput" type="text" value="${esc(traceQuery)}" placeholder="输入故障/网名/位号，如：3V3 短路、5V 没电、U3" style="flex:1;padding:6px 10px;border:1px solid #CBD5E1;border-radius:8px;font-size:12px" />
+        <button id="btnTraceGo" class="primary">反查</button>
+      </div>
+      <div class="filters">${quickChips}</div>
+      ${traceHtml}
+      ${p.powerTree.powerLinks.length ? `<div class="review-bar" style="background:#F8FAFC;border-color:#CBD5E1;color:#334155"><div class="rb-hd" style="color:#0F172A">🔌 自动识别电源树</div><div>${p.powerTree.powerLinks.map((lk) => `<code>${esc(lk.fromNet)}</code> → <b>${esc(lk.designator)}</b> → <code>${esc(lk.toNet)}</code>`).join(' · ')}</div></div>` : ''}
+      <div class="row" style="font-weight:800;margin:8px 0 4px">Stage 0 · 断电防冒烟（蜂鸣档测对地短路）</div>
+      <div class="list">${s0Html}</div>
+      ${s1Html ? `<div class="row" style="font-weight:800;margin:10px 0 4px">Stage 1 · 限流上电逐级测电压</div><div class="list">${s1Html}</div>` : ''}
+      ${s2Html ? `<div class="row" style="font-weight:800;margin:10px 0 4px">Stage 2 · 时钟与通信接口核验</div><div class="list">${s2Html}</div>` : ''}
+      <div class="foot">点测与反查全部在本地画布内完成 · 点「挂」自动跳故障反查 · v${esc(M.VERSION)}</div>`;
+
+    const back = document.getElementById('btnBackFromBringup');
+    if (back) back.addEventListener('click', () => render());
+    const exp = document.getElementById('btnExportPlanMd');
+    if (exp) exp.addEventListener('click', async () => {
+      const blob = new Blob([M.renderBringupMarkdown(p)], { type: 'text/markdown;charset=utf-8' });
+      await saveBlob(blob, `${p.boardName}_上电点测单.md`);
+    });
+    const doTrace = (q) => {
+      traceQuery = String(q || '').trim();
+      traceResult = M.traceFaultInBoard(lastBoard, traceQuery, lastResult);
+      renderBringupView();
+    };
+    const inp = document.getElementById('traceInput');
+    const go = document.getElementById('btnTraceGo');
+    if (go && inp) {
+      go.addEventListener('click', () => doTrace(inp.value));
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') doTrace(inp.value); });
+    }
+    app.querySelectorAll('.trace-chip').forEach((ch) => ch.addEventListener('click', () => doTrace(ch.getAttribute('data-q'))));
+    app.querySelectorAll('.probe-focus').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const k = btn.getAttribute('data-kind');
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (k === 'gnd' && p.powerTree.gndProbe) await M.focusProbeOnCanvas(p.powerTree.gndProbe);
+        else if (k === 's0' && p.stage0[idx] && p.stage0[idx].probe) await M.focusProbeOnCanvas(p.stage0[idx].probe);
+        else if (k === 's1' && p.stage1[idx] && p.stage1[idx].probe) await M.focusProbeOnCanvas(p.stage1[idx].probe);
+        else if (k === 'trace-probe' && traceResult && traceResult.probe) await M.focusProbeOnCanvas(traceResult.probe);
+      });
+    });
+    app.querySelectorAll('.trace-susp').forEach((card) => {
+      card.addEventListener('click', async () => {
+        const s = traceResult && traceResult.suspects[Number(card.getAttribute('data-idx'))];
+        if (s) await M.focusProbeOnCanvas({ id: s.probePadId || s.compId, compId: s.compId, net: s.matchedNets[0], layer: s.layer, x: s.x, y: s.y });
+      });
+    });
+    app.querySelectorAll('.pb-mark').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-step');
+        const st = btn.getAttribute('data-st');
+        probeStatus[sid] = probeStatus[sid] === st ? '' : st;
+        saveProbeStatus(p.boardName);
+        if (probeStatus[sid] === 'FAIL') {
+          const sObj = p.stage0.find((x) => x.stepId === sid) || p.stage1.find((x) => x.stepId === sid);
+          if (sObj) {
+            doTrace(`${sObj.net} ${sid.startsWith('S0') ? '短路' : '没电压'}`);
+            return;
+          }
+        }
+        renderBringupView();
+      });
+    });
+  }
+
+  async function openBringup() {
+    if (!lastBoard) await scan();
+    if (!lastBoard) return;
+    loadProbeStatus(lastBoard.name);
+    bringupPlan = M.buildBringupPlan(lastBoard, lastResult);
+    renderBringupView();
+  }
+
   document.getElementById('btnScan').addEventListener('click', scan);
   document.getElementById('btnBom').addEventListener('click', runBomScan);
+  document.getElementById('btnBringup').addEventListener('click', openBringup);
   document.getElementById('btnAutoFix').addEventListener('click', async () => {
     if (!lastResult || !lastBoard) return;
     if (pendingTx) {

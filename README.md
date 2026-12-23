@@ -2,12 +2,12 @@
 
 > **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098) · [真实 AI/开源板盲测报告](docs/benchmarks/real_rev1_blind_test.md)
 
-## 原生插件：下单前照妖镜（`.eext`，`v0.20.0` 零环境即装即用）
+## 原生插件：下单前照妖镜（`.eext`，`v0.21.0` 零环境即装即用）
 
-**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.20.0.eext`](extension/dist/lceda-bringup-mirror_v0.20.0.eext)**（~67 KB、纯本地运行、零 Python/服务器依赖）：
+**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.21.0.eext`](extension/dist/lceda-bringup-mirror_v0.21.0.eext)**（~72 KB、纯本地运行、零 Python/服务器依赖）：
 
-- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.20.0.eext` 启用；
-- 在 PCB 编辑器顶部 **高级 → 照妖镜 → 一键打样前体检**，毫秒级输出 **「原生严格 DRC vs 照妖镜评分」** 红/黄/绿灯结论，自动读取 `TPCB_PrimitivePadHole` / 独立 `MH` 安装孔外径、**`SCH-01` 游离原理图提醒**与 **`DFM-02` 同网过孔压盘检测**，内置 **「💰 降本」BOM 替换**（直连嘉立创系统库实时识别 `Basic Part` / `Extended Part` / 未入库料号，过滤 `C99*` 伪编号与 `QRCODE` 虚拟封装，严格区分运放/比较器与电容耐压防降额，支持点击卡片画布定位、BOM 合单提示、同封装基础库一键试换与 UTF-8 CSV 导出，零假价格）、**无破坏「试修」**（删除孤岛/重建覆铜、纯净空位补 GND 孔、电源细线安全加粗、净空蛇形等长）与 **可执行「AI 修复」脚本**（含 `XTAL-01` 目标主控引脚坐标与阻塞走线清单）；
+- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.21.0.eext` 启用；
+- 顶部三大闭环入口：**① 体检**（毫秒级对照原生严格 DRC 与照妖镜评分，标出 Type-C `CC`/I2C/晶振/`HS-07` 跨分割/`SCH-01` 游离原理图/`DFM-02` 同网过孔压盘，配无破坏「试修」与可执行「AI 修复」脚本）；**② 降本**（直连嘉立创系统库实时识别 `Basic` / `Extended` / 未入库，防 `C99*` 伪编号、防运放比较器误混与电容降额，点击定位+合单提示+同封装基础库试换+导出 CSV，零假价格）；**③ 点测**（与成熟开源 iBOM 焊接清单互补，专注 **防冒烟 3 阶段上电点测单** + **故障症状反查嫌疑器件**，点击红/黑表笔落点或嫌疑器件直达画布高亮，点「挂」直跳反查并可导出 Markdown）；
 - `v0.17.0` 已在 **11 块他人公开开源/AI `.eprj3` 工程副本**上完成嘉立创 `V4.1.128` 无头实测（修复 `POURED 10 mil` 比例、`'R'` 板框方向与 `TL072 ≠ LM393` 后：`open-emg` 命中 **5 种基础库直替覆盖 34 颗元件**、`volti` 命中 **2 直替 + 2 安全平替**、`c99Leaks=0`、`eth-bridge` 检出真实 `HS-07` 跨分割、9 处真实 `POUR-02` 避障点 100% 吻合），详见 [11 块工程 BOM 降本与几何回归报告](docs/benchmarks/real_bom_costdown_v0.17.0.md)、[v0.15.0 历史试修报告](docs/benchmarks/real_board_repair_v0.15.0.md) 与 [60+ 块盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
 
 [![CI](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml)

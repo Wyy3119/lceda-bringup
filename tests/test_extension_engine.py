@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.20.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.21.0.eext"
 
 
 def _find_node() -> str | None:
@@ -821,6 +821,58 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   const dfm02 = dfmRes.findings.filter(f => f.ruleId === 'DFM-02');
   assert.strictEqual(dfm02.length, 2, 'DFM-02 must flag both via-on-pad and stacked vias');
   assert.strictEqual(dfmRes.score, 100, 'DFM-02 is read-only INFO with zero score penalty');
+
+  // 19. v0.21.0: in-canvas Bring-up plan (power tree + bestProbePad) & fault reverse tracer
+  const buBoard = {
+    name: 'bu_demo',
+    components: [
+      { id: 'f1', designator: 'F1', name: 'PPTC', role: 'protection', x: 5, y: 5 },
+      { id: 'u1', designator: 'U1', name: 'AMS1117-3.3', mpn: 'AMS1117-3.3', role: 'regulator', x: 12, y: 5 },
+      { id: 'u2', designator: 'U2', name: 'ESP32-S3', role: 'ic', x: 25, y: 12 },
+      { id: 'c1', designator: 'C1', name: '100nF', role: 'capacitor', x: 16, y: 5 },
+      { id: 'r1', designator: 'R1', name: '4.7k', role: 'resistor', x: 22, y: 10 },
+      { id: 'tp1', designator: 'TP1', name: 'TP_3V3', role: 'testpoint', x: 18, y: 8 },
+    ],
+    pads: [
+      { id: 'p_f1a', designator: 'F1', padNum: '1', net: 'VBUS', x: 4, y: 5, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'p_f1b', designator: 'F1', padNum: '2', net: '+5V', x: 6, y: 5, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'p_u1a', designator: 'U1', padNum: '3', net: '+5V', x: 11, y: 5, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'p_u1b', designator: 'U1', padNum: '2', net: '+3V3', x: 13, y: 5, w: 1.2, h: 1.2, layer: 1 },
+      { id: 'p_u1g', designator: 'U1', padNum: '1', net: 'GND', x: 12, y: 3, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'p_c1a', designator: 'C1', padNum: '1', net: '+3V3', x: 16, y: 5, w: 0.8, h: 0.9, layer: 1 },
+      { id: 'p_c1b', designator: 'C1', padNum: '2', net: 'GND', x: 16, y: 6, w: 0.8, h: 0.9, layer: 1 },
+      { id: 'p_u2a', designator: 'U2', padNum: '1', net: '+3V3', x: 24, y: 12, w: 0.4, h: 0.4, layer: 1 },
+      { id: 'p_u2s', designator: 'U2', padNum: '2', net: 'I2C_SDA', x: 24, y: 11, w: 0.4, h: 0.4, layer: 1 },
+      { id: 'p_r1a', designator: 'R1', padNum: '1', net: '+3V3', x: 22, y: 10, w: 0.8, h: 0.9, layer: 1 },
+      { id: 'p_r1b', designator: 'R1', padNum: '2', net: 'I2C_SDA', x: 22, y: 11, w: 0.8, h: 0.9, layer: 1 },
+      { id: 'p_tp1', designator: 'TP1', padNum: '1', net: '+3V3', x: 18, y: 8, w: 1.2, h: 1.2, layer: 1 },
+    ],
+    traces: [], vias: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 35, 25], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+  };
+  const plan = M.buildBringupPlan(buBoard, null);
+  assert.ok(plan.powerTree.powerLinks.length === 2, 'must discover VBUS->F1->+5V and +5V->U1->+3V3 links');
+  const r33 = plan.stage0.find(s => s.net === '+3V3');
+  assert.strictEqual(r33.probe.designator, 'TP1', 'bestProbePad must prefer dedicated testpoint TP1 over fine IC pin');
+  const trShort = M.traceFaultInBoard(buBoard, '3V3 短路', null);
+  assert.strictEqual(trShort.mode, 'power_short');
+  assert.strictEqual(trShort.suspects[0].designator, 'C1', 'power short must rank GND-bridging MLCC C1 first');
+  assert.ok(trShort.chain.some(lk => lk.designator === 'U1'), 'must walk upstream regulator U1');
+  const trMiss = M.traceFaultInBoard(buBoard, '3.3V 没电', null);
+  assert.strictEqual(trMiss.suspects[0].designator, 'U1', 'missing 3V3 must rank regulator U1 first');
+  const trI2c = M.traceFaultInBoard(buBoard, 'I2C 无响应', null);
+  assert.strictEqual(trI2c.suspects[0].designator, 'R1', 'I2C fault must rank pull-up resistor R1 first');
+  const trComp = M.traceFaultInBoard(buBoard, 'U1', null);
+  assert.strictEqual(trComp.suspects[0].designator, 'U1');
+  const buMd = M.renderBringupMarkdown(plan);
+  assert.ok(buMd.includes('eext-interactive-html-bom') && buMd.includes('Stage 0') && buMd.includes('TP1'));
+  let pSel = null, pNet = null;
+  await M.focusProbeOnCanvas(r33.probe, {
+    pcb_Net: { highlightNet: async (n) => { pNet = n; } },
+    pcb_SelectControl: { doSelectPrimitives: async (ids) => { pSel = ids; } },
+    dmt_EditorControl: { zoomToSelectedPrimitives: async () => true },
+  });
+  assert.strictEqual(pNet, '+3V3');
+  assert.deepStrictEqual(pSel, ['p_tp1']);
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

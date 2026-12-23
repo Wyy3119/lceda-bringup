@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.20.0';
+  const VERSION = '0.21.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -3445,6 +3445,428 @@
     return { restored: tx.swappedComps.length };
   }
 
+  // ============ 焊后上电点测单与故障反向追踪（直接移植本仓库 bringup_plan.py / fault_tracer.py，不重复造 iBOM 轮子） ============
+  function inferNominalV(net) {
+    const u = String(net || '').toUpperCase();
+    if (/24\s*V/.test(u)) return 24.0;
+    if (/12\s*V/.test(u)) return 12.0;
+    if (/VBUS|5\s*V|5\.0\s*V|\bV5\b/.test(u)) return 5.0;
+    if (/VBAT|3\.7\s*V|4\.2\s*V/.test(u)) return 3.7;
+    if (/3V3|3\.3\s*V|V3P3/.test(u)) return 3.3;
+    if (/2V8|2\.8\s*V/.test(u)) return 2.8;
+    if (/2V5|2\.5\s*V/.test(u)) return 2.5;
+    if (/1V8|1\.8\s*V/.test(u)) return 1.8;
+    if (/1V2|1\.2\s*V/.test(u)) return 1.2;
+    return null;
+  }
+
+  function bestProbePad(board, net) {
+    const comps = (board && board.components) || [];
+    const compMap = new Map(comps.map((c) => [c.designator, c]));
+    const pads = ((board && board.pads) || []).filter((p) => p.net === net);
+    if (!pads.length) return null;
+    const score = (p) => {
+      const des = String(p.designator || p.des || '');
+      const comp = compMap.get(des);
+      const role = (comp && comp.role) || (comp ? inferRole(comp) : '');
+      const isTp = role === 'testpoint' || /^TP\d*/i.test(des) || (des === 'BOARD' && !p.hole && Math.max(p.w || 0, p.h || 0) >= 0.8);
+      const isTht = p.layer === 12 || (p.hole && p.hole > 0);
+      const area = Math.max(p.w || 0.4, 0.2) * Math.max(p.h || 0.4, 0.2);
+      const isConn = role === 'connector' || /^J\d+/i.test(des);
+      const isFineIc = role === 'ic' && area < 0.6;
+      return (isTp ? 100 : 0) + (isConn ? 28 : 0) + (isTht ? 18 : 0) + (isFineIc ? -40 : 0) + Math.min(area * 8, 25);
+    };
+    const best = pads.slice().sort((a, b) => score(b) - score(a))[0];
+    return {
+      net,
+      id: best.id || '',
+      designator: best.designator || best.des || 'PAD',
+      padNum: best.padNum || '',
+      layer: best.layer || 1,
+      x: round2(best.x),
+      y: round2(best.y),
+      label: `${best.designator || best.des || 'PAD'}.${best.padNum || '?'} @ (${round2(best.x)}, ${round2(best.y)}) mm`,
+    };
+  }
+
+  function buildCompNetMap(board) {
+    const map = new Map();
+    for (const p of ((board && board.pads) || [])) {
+      const des = String(p.designator || p.des || '').trim();
+      if (!des || des === 'BOARD' || !p.net) continue;
+      if (!map.has(des)) map.set(des, new Set());
+      map.get(des).add(p.net);
+    }
+    return map;
+  }
+
+  function discoverPowerTree(board) {
+    const comps = (board && board.components) || [];
+    const compMap = new Map(comps.map((c) => [c.designator, Object.assign({}, c, { role: c.role || inferRole(c) })]));
+    const compNets = buildCompNetMap(board);
+    const allNets = new Set();
+    for (const p of ((board && board.pads) || [])) if (p.net) allNets.add(p.net);
+    const powerNets = Array.from(allNets).filter(isPowerNet).sort();
+    const gndNets = Array.from(allNets).filter(isGndNet).sort();
+
+    const rails = powerNets.map((pnet) => {
+      const caps = [], ics = [], tps = [];
+      for (const [des, nets] of compNets.entries()) {
+        if (!nets.has(pnet)) continue;
+        const c = compMap.get(des);
+        if (!c) continue;
+        if (c.role === 'capacitor' && Array.from(nets).some(isGndNet)) caps.push(des);
+        else if (c.role === 'testpoint') tps.push(des);
+        else if (c.role === 'ic' || c.role === 'regulator') ics.push(c.designator);
+      }
+      return {
+        net: pnet,
+        nominalV: inferNominalV(pnet),
+        decouplingCaps: caps.sort(),
+        connectedIcs: ics.sort().slice(0, 10),
+        dedicatedTps: tps.sort(),
+        probe: bestProbePad(board, pnet),
+      };
+    });
+
+    const links = [];
+    for (const [des, nets] of compNets.entries()) {
+      const c = compMap.get(des);
+      if (!c || (c.role !== 'regulator' && c.role !== 'protection' && c.role !== 'inductor')) continue;
+      const hitPwr = Array.from(nets).filter(isPowerNet);
+      if (hitPwr.length < 2) continue;
+      hitPwr.sort((a, b) => (-(inferNominalV(a) || 0)) - (-(inferNominalV(b) || 0)) || (/\b(VBUS|VIN)\b/i.test(a) ? -1 : (/\b(VBUS|VIN)\b/i.test(b) ? 1 : 0)) || a.localeCompare(b));
+      links.push({
+        designator: des,
+        component: `${des} ${c.mpn || c.name || ''}`.trim(),
+        role: c.role,
+        fromNet: hitPwr[0],
+        toNet: hitPwr[hitPwr.length - 1],
+      });
+    }
+    return { gndNets, powerRails: rails, powerLinks: links, gndProbe: gndNets.length ? bestProbePad(board, gndNets[0]) : null };
+  }
+
+  const SUSPECT_PRIO = {
+    power_short: {
+      capacitor: [1, 'MLCC 去耦电容（最易连锡、击穿或受热微裂短路）'],
+      protection: [2, 'TVS / ESD / 保险丝保护器件（最易被静电击穿）'],
+      regulator: [3, 'LDO / DC-DC 稳压器（输入输出击穿或焊反）'],
+      connector: [4, '外部接口 / 排针（焊盘密集易连锡）'],
+      ic: [5, '主控 / 外设 IC（引脚桥连或损坏）'],
+      inductor: [6, '电感 / 磁珠'],
+      led: [7, '指示灯 / 二极管'],
+      resistor: [8, '偏置 / 限流电阻'],
+    },
+    power_missing: {
+      protection: [1, '供电主干保险丝 / 保护管（先测两端是否导通或熔断）'],
+      regulator: [2, 'LDO / DC-DC 稳压芯片（测 VIN / EN / VOUT）'],
+      connector: [3, '电源输入接口（确认 5V/VIN 是否进入板卡）'],
+      inductor: [4, '串联电感 / 磁珠（查虚焊或开路）'],
+      resistor: [5, '供电配置电阻（如 CC 下拉 / 使能分压）'],
+      capacitor: [6, '储能滤波电容'],
+      led: [7, '电源指示灯'],
+      ic: [8, '下游负载芯片（查是否过载拉垮）'],
+    },
+    signal: {
+      resistor: [1, '上下拉 / 端接 / 限流电阻（查阻值、虚焊与漏焊）'],
+      protection: [2, 'ESD / TVS 保护管（击穿会把信号拉死）'],
+      connector: [3, '对外接口 / 排针（查线序交叉与连锡）'],
+      crystal: [4, '晶振与起振回路（查负载电容与波形）'],
+      regulator: [5, '供电稳压器（确认外设电源正常）'],
+      ic: [6, '主控 / 外设芯片（查引脚虚焊、方向与供电）'],
+      capacitor: [7, '滤波 / 耦合电容'],
+    },
+  };
+
+  function rankSuspectsForNets(board, targetNets, mode, limit) {
+    const comps = (board && board.components) || [];
+    const compMap = new Map(comps.map((c) => [c.designator, Object.assign({}, c, { role: c.role || inferRole(c) })]));
+    const compNets = buildCompNetMap(board);
+    const tSet = new Set(targetNets || []);
+    const table = mode === 'power_short' ? SUSPECT_PRIO.power_short : (mode === 'power_missing' ? SUSPECT_PRIO.power_missing : SUSPECT_PRIO.signal);
+    const out = [];
+    for (const [des, nets] of compNets.entries()) {
+      const hitNets = Array.from(nets).filter((n) => tSet.has(n)).sort();
+      if (!hitNets.length) continue;
+      const c = compMap.get(des);
+      if (!c) continue;
+      const [bp, br] = table[c.role] || [10, '关联器件'];
+      const bridgesGnd = Array.from(nets).some(isGndNet);
+      const bridgesPwr = Array.from(nets).some(isPowerNet);
+      let prio = bp;
+      let reason = br;
+      if (mode === 'power_short' && bridgesGnd) { prio -= 0.5; reason = `直接跨接目标电源与 GND；${br}`; }
+      else if (mode === 'power_missing' && c.role === 'resistor' && hitNets.some((n) => /CC/i.test(n))) { prio = 2.5; reason = 'Type-C CC 下拉电阻（决定双头 C 线是否输出 5V）'; }
+      else if (mode === 'i2c_fault' && c.role === 'resistor' && bridgesPwr) { prio = 0.5; reason = 'I2C 上拉电阻（核查虚焊与阻值）'; }
+      else if (mode === 'usb_fault' && c.role === 'resistor' && bridgesGnd) { prio = 0.5; reason = 'Type-C CC 下拉电阻（应为独立 5.1 kΩ 到 GND）'; }
+      else if (mode === 'can_rs485_fault' && c.role === 'resistor') { prio = 0.5; reason = '总线端接/偏置电阻（复核约 120 Ω）'; }
+      const hitPad = ((board && board.pads) || []).find((p) => (p.designator || p.des) === des && tSet.has(p.net));
+      out.push({
+        priority: prio,
+        designator: des,
+        compId: c.id || '',
+        label: `${des} ${c.mpn || c.name || ''}`.trim(),
+        role: c.role,
+        bridgesGnd,
+        matchedNets: hitNets,
+        x: round2(c.x),
+        y: round2(c.y),
+        probePadId: (hitPad && hitPad.id) || '',
+        probePadNum: (hitPad && hitPad.padNum) || '',
+        layer: (hitPad && hitPad.layer) || c.layer || 1,
+        reason,
+      });
+    }
+    out.sort((a, b) => a.priority - b.priority || a.designator.localeCompare(b.designator));
+    return out.slice(0, limit || 10);
+  }
+
+  function buildBringupPlan(board, auditResult) {
+    const pt = discoverPowerTree(board);
+    const allNets = new Set();
+    for (const p of ((board && board.pads) || [])) if (p.net) allNets.add(p.net);
+    const netArr = Array.from(allNets).sort();
+    const gndRef = pt.gndProbe ? pt.gndProbe.label : '任意大面积 GND 焊盘';
+
+    const stage0 = pt.powerRails.map((r, i) => ({
+      stepId: `S0-${i + 1}`,
+      net: r.net,
+      probe: r.probe,
+      gndProbe: pt.gndProbe,
+      gndRef,
+      action: `断电蜂鸣档/200Ω档，红黑表笔分别点 ${r.net} 与 GND`,
+      criteria: '不长鸣（>50 Ω；允许电容充电瞬响后回升）',
+      suspects: rankSuspectsForNets(board, [r.net], 'power_short', 3),
+    }));
+
+    const orderedRails = pt.powerRails.slice().sort((a, b) => (-(a.nominalV || 0)) - (-(b.nominalV || 0)) || (/\b(VBUS|VIN)\b/i.test(a.net) ? -1 : (/\b(VBUS|VIN)\b/i.test(b.net) ? 1 : 0)) || a.net.localeCompare(b.net));
+    const stage1 = orderedRails.map((r, i) => ({
+      stepId: `S1-${i + 1}`,
+      net: r.net,
+      nominalV: r.nominalV,
+      probe: r.probe,
+      expected: r.nominalV ? `${r.nominalV.toFixed(2)} V ± 5% (${(r.nominalV * 0.95).toFixed(2)}~${(r.nominalV * 1.05).toFixed(2)} V)` : '对照原理图确认标称电压',
+      action: `限流上电（直流电压档），黑笔 GND、红笔点 ${r.net}`,
+    }));
+
+    const stage2 = [];
+    const comps = (board && board.components) || [];
+    const xtals = comps.filter((c) => (c.role || inferRole(c)) === 'crystal').map((c) => c.designator);
+    const i2cNets = netArr.filter((n) => RE_I2C.test(n));
+    const ccNets = netArr.filter((n) => RE_USB_CC.test(n));
+    const uartNets = netArr.filter((n) => /(^|[_-])(TXD?|RXD?|UART\d*[_-](TX|RX)|USART\d*[_-](TX|RX))\d*($|[_-])/i.test(n));
+    const diffPairs = findDiffPairs(allNets);
+    if (xtals.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: '晶振起振确认', targets: xtals, net: '', action: '示波器 10× 探头轻触 OSC_OUT 脚，核对频率与幅值。' });
+    if (i2cNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'I2C 空闲电平', targets: i2cNets.slice(0, 4), net: i2cNets[0], action: '空闲时 SDA/SCL 静态电压应接近上拉电源（如 3.3V），确认无拉死。' });
+    if (ccNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'Type-C CC 供电', targets: ccNets, net: ccNets[0], action: '双头 C-to-C 线正反插，确认 VBUS 均稳定出 5V。' });
+    if (uartNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'UART 串口核对', targets: uartNets.slice(0, 4), net: uartNets[0], action: '核对 TX↔RX 交叉接法，统一波特率测试收发无乱码。' });
+    if (diffPairs.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: '差分总线验证', targets: diffPairs.slice(0, 3).map((d) => `${d.netP}/${d.netN}`), net: diffPairs[0].netP, action: 'USB 验证稳定枚举；CAN/RS485 断电测两线间端接阻值（单端约 120Ω / 双端约 60Ω）。' });
+
+    const preBlockers = ((auditResult && auditResult.findings) || []).filter((f) => f.severity === 'P0' || f.severity === 'P1').slice(0, 5);
+    return {
+      boardName: (board && board.name) || 'PCB',
+      powerTree: pt,
+      preBlockers,
+      stage0,
+      stage1,
+      stage2,
+    };
+  }
+
+  function traceFaultInBoard(board, query, auditResult) {
+    const q = String(query || '').trim();
+    if (!q) return { query: '', mode: 'empty', modeLabel: '请输入症状、网络或位号', targetNets: [], chain: [], probe: null, gndProbe: null, suspects: [], steps: [], findings: [] };
+    const qLow = q.toLowerCase();
+    const qUp = q.toUpperCase();
+    const pt = discoverPowerTree(board);
+    const comps = (board && board.components) || [];
+    const compMap = new Map(comps.map((c) => [c.designator, c]));
+    const compNets = buildCompNetMap(board);
+    const allNets = new Set();
+    for (const p of ((board && board.pads) || [])) if (p.net) allNets.add(p.net);
+    const netArr = Array.from(allNets).sort();
+
+    let mode = 'fuzzy_lookup';
+    const exactComp = comps.find((c) => String(c.designator || '').toUpperCase() === qUp) || null;
+    const exactNet = netArr.find((n) => n.toUpperCase() === qUp) || null;
+
+    if (/短路|short|蜂鸣|长鸣|发烫|冒烟|过流|拉死|0欧|0ω/.test(qLow)) mode = 'power_short';
+    else if (/没电|没电压|无电压|无输出|0v|不上电|不供电|掉压|欠压|灯不亮|no power/.test(qLow)) mode = 'power_missing';
+    else if (/usb|type-?c|c口|cc[12]|枚举|无法识别|识别不到|d\+|d-/.test(qLow)) mode = 'usb_fault';
+    else if (/i2c|iic|sda|scl|oled|传感器|无响应|nack|读不到/.test(qLow)) mode = 'i2c_fault';
+    else if (/can|rs485|485|差分|丢包/.test(qLow)) mode = 'can_rs485_fault';
+    else if (/uart|usart|串口|乱码|晶振|osc|boot|nrst|reset|复位|死机|启动|swd|下载|烧录/.test(qLow)) mode = 'uart_boot_fault';
+    else if (exactComp) mode = 'component_lookup';
+    else if (exactNet) mode = isPowerNet(exactNet) ? 'power_short' : 'net_lookup';
+
+    const matchRails = () => {
+      const hit = pt.powerRails.filter((r) => {
+        const ru = r.net.toUpperCase().replace(/^\+/, '');
+        return r.net.toUpperCase() === qUp || (ru.length >= 2 && qUp.includes(ru));
+      });
+      if (hit.length) return hit;
+      const vHint = /24\s*V/.test(qUp) ? 24 : (/12\s*V/.test(qUp) ? 12 : (/VBUS|5\s*V|\bV5\b/.test(qUp) ? 5 : (/3V3|3\.3\s*V|V3P3/.test(qUp) ? 3.3 : (/1V8|1\.8\s*V/.test(qUp) ? 1.8 : (/1V2|1\.2\s*V/.test(qUp) ? 1.2 : null)))));
+      if (vHint != null) {
+        const byV = pt.powerRails.filter((r) => r.nominalV === vHint);
+        if (byV.length) return byV;
+      }
+      return pt.powerRails;
+    };
+
+    const walkUpstream = (net) => {
+      const chain = [], seen = new Set([net]), qn = [net];
+      while (qn.length) {
+        const cur = qn.shift();
+        for (const lk of pt.powerLinks) {
+          if (lk.toNet === cur && !seen.has(lk.fromNet)) {
+            seen.add(lk.fromNet);
+            chain.unshift(lk);
+            qn.push(lk.fromNet);
+          }
+        }
+      }
+      return chain;
+    };
+
+    let targetNets = [];
+    const chain = [];
+    const steps = [];
+    const modeLabels = {
+      power_short: '电源对地短路排查',
+      power_missing: '供电缺失 / 掉压排查',
+      usb_fault: 'USB / Type-C 枚举供电排查',
+      i2c_fault: 'I2C 总线无响应排查',
+      can_rs485_fault: 'CAN / RS485 总线排查',
+      uart_boot_fault: '串口 / 时钟 / 启动排查',
+      component_lookup: '器件反查',
+      net_lookup: '网络反查',
+      fuzzy_lookup: '关键词检索',
+    };
+
+    if (mode === 'component_lookup' && exactComp) {
+      targetNets = Array.from(compNets.get(exactComp.designator) || []).filter((n) => !isGndNet(n));
+      steps.push(`先定位 ${exactComp.designator} @ (${round2(exactComp.x)}, ${round2(exactComp.y)}) mm，目检方向（1脚圆点/极性）与连锡。`);
+      if (targetNets.length) steps.push(`关联非地网络：${targetNets.slice(0, 6).join('、')}。`);
+    } else if (mode === 'power_short') {
+      const rails = matchRails();
+      targetNets = rails.map((r) => r.net);
+      for (const r of rails) for (const lk of walkUpstream(r.net)) chain.push(lk);
+      steps.push(`严禁大电流直插！断电蜂鸣档测 ${targetNets.join(' / ') || '电源轨'} 对 GND 阻值。`);
+      steps.push('优先目检/拆测跨接电源与 GND 的 MLCC 电容、TVS 管，其次 LDO 与主控。');
+      if (chain.length) steps.push(`二分隔离法：可断开主干器件（${chain.map((x) => x.designator).join('、')}）区分前级/后级短路。`);
+    } else if (mode === 'power_missing') {
+      const rails = matchRails();
+      targetNets = rails.map((r) => r.net);
+      for (const r of rails) for (const lk of walkUpstream(r.net)) chain.push(lk);
+      steps.push('先确认断电无短路，再限流上电从上游到下游逐级测电压（如 VBUS → 保险丝 → 稳压器输入/输出）。');
+      if (chain.length) steps.push(`供电主干：${chain.map((lk) => `${lk.fromNet}→${lk.designator}→${lk.toNet}`).join(' | ')}`);
+    } else if (mode === 'usb_fault') {
+      targetNets = netArr.filter((n) => RE_USB_CC.test(n) || /USB|D[_+-]|DP|DM|VBUS/i.test(n));
+      steps.push('双头 C-to-C 线确认 CC1/CC2 各有独立 5.1kΩ 到 GND（误共用单颗会导致 0V）。');
+      steps.push('核查 DP/DM 走线通断、ESD 管是否击穿及芯片供电/晶振。');
+    } else if (mode === 'i2c_fault') {
+      targetNets = netArr.filter((n) => RE_I2C.test(n));
+      steps.push('空闲测 SDA/SCL 静态电平应接近上拉电源；若被拉死查从机/ESD/连锡。');
+      steps.push('确认上拉电阻存在且未虚焊（常规 2.2k~10kΩ）。');
+    } else if (mode === 'can_rs485_fault') {
+      targetNets = netArr.filter((n) => /CAN|485/i.test(n));
+      steps.push('断电测差分两线间端接电阻（单端 120Ω / 双端约 60Ω）；核对 A/B 或 H/L 未接反。');
+    } else if (mode === 'uart_boot_fault') {
+      targetNets = netArr.filter((n) => /(TX|RX|UART|USART|OSC|XTAL|CLK|BOOT|NRST|RESET|SWD)/i.test(n));
+      steps.push('先查晶振起振（OSC_OUT）、NRST 复位电平与 BOOT0 启动脚状态，再查串口 TX↔RX 交叉。');
+    } else if (exactNet) {
+      targetNets = [exactNet];
+      steps.push(`已精确命中网络 ${exactNet}，按下方关联器件逐一排查通断与虚焊。`);
+    } else {
+      targetNets = netArr.filter((n) => n.toUpperCase().includes(qUp)).slice(0, 6);
+      const hitComps = comps.filter((c) => `${c.designator} ${c.name} ${c.mpn}`.toUpperCase().includes(qUp)).slice(0, 3);
+      for (const hc of hitComps) for (const n of (compNets.get(hc.designator) || [])) if (!isGndNet(n) && !targetNets.includes(n)) targetNets.push(n);
+      steps.push(targetNets.length ? `匹配到 ${targetNets.length} 条相关网络，点击下方器件可直接定位画布。` : `未在当前网表命中「${q}」，请试试 3V3 短路 / 5V 没电 / USB 不识别 / 网络名 / 位号。`);
+    }
+
+    const uniqNets = Array.from(new Set(targetNets));
+    const probe = uniqNets.length ? bestProbePad(board, uniqNets[0]) : null;
+    const suspects = exactComp && mode === 'component_lookup'
+      ? [{ priority: 0, designator: exactComp.designator, compId: exactComp.id || '', label: `${exactComp.designator} ${exactComp.mpn || exactComp.name || ''}`.trim(), role: exactComp.role || inferRole(exactComp), bridgesGnd: false, matchedNets: uniqNets, x: round2(exactComp.x), y: round2(exactComp.y), probePadId: '', probePadNum: '', layer: exactComp.layer || 1, reason: '精确命中的目标器件' }]
+      : rankSuspectsForNets(board, uniqNets, mode, 10);
+    const tSet = new Set(uniqNets);
+    const findings = ((auditResult && auditResult.findings) || []).filter((f) => (f.nets || []).some((n) => tSet.has(n))).slice(0, 4);
+
+    return {
+      query: q,
+      mode,
+      modeLabel: modeLabels[mode] || mode,
+      targetNets: uniqNets.slice(0, 8),
+      chain,
+      probe,
+      gndProbe: pt.gndProbe,
+      suspects,
+      steps,
+      findings,
+    };
+  }
+
+  function renderBringupMarkdown(plan) {
+    const lines = [
+      `# 上电防冒烟点测单（${plan.boardName}）`,
+      '',
+      '> 焊接找位号勾选请搭配开源 iBOM（`eext-interactive-html-bom`）；本单专注 **防冒烟点测 + 故障定位**。',
+      '',
+    ];
+    if (plan.powerTree.powerLinks.length) {
+      lines.push('## 电源树拓扑');
+      plan.powerTree.powerLinks.forEach((lk) => lines.push(`- \`${lk.fromNet}\` → **${lk.component}** → \`${lk.toNet}\``));
+      lines.push('');
+    }
+    lines.push('## Stage 0：断电防冒烟（蜂鸣档测对地短路）');
+    if (!plan.stage0.length) lines.push('- 未识别到电源轨');
+    plan.stage0.forEach((s) => {
+      lines.push(`- [ ] **${s.stepId} \`${s.net}\`**：推荐红笔 \`${s.probe ? s.probe.label : '未找到'}\` / 黑笔 \`${s.gndRef}\`（${s.criteria}）`);
+      if (s.suspects.length) lines.push(`  - 若短路优先查：${s.suspects.map((x) => `\`${x.label}\``).join(' → ')}`);
+    });
+    lines.push('', '## Stage 1：限流上电逐级测电压');
+    plan.stage1.forEach((s) => lines.push(`- [ ] **${s.stepId} \`${s.net}\`**：点 \`${s.probe ? s.probe.label : '未找到'}\` → 预期 **${s.expected}**`));
+    if (plan.stage2.length) {
+      lines.push('', '## Stage 2：时钟与通信核验');
+      plan.stage2.forEach((s) => lines.push(`- [ ] **${s.stepId} ${s.topic}**（${s.targets.join(', ')}）：${s.action}`));
+    }
+    return lines.join('\n');
+  }
+
+  async function focusProbeOnCanvas(target, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !target) return false;
+    try {
+      if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets();
+      if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected();
+    } catch (_) {}
+    if (target.layer && (target.layer === 1 || target.layer === 2) && api.pcb_Layer && api.pcb_Layer.selectLayer) {
+      try { await api.pcb_Layer.selectLayer(target.layer); } catch (_) {}
+    }
+    if (target.net && api.pcb_Net && api.pcb_Net.highlightNet) {
+      try { await api.pcb_Net.highlightNet(target.net); } catch (_) {}
+    }
+    const pid = target.id || target.probePadId || target.compId;
+    if (pid && api.pcb_SelectControl && api.pcb_SelectControl.doSelectPrimitives) {
+      try {
+        await api.pcb_SelectControl.doSelectPrimitives([pid]);
+        if (api.dmt_EditorControl && api.dmt_EditorControl.zoomToSelectedPrimitives) {
+          await api.dmt_EditorControl.zoomToSelectedPrimitives();
+        }
+        return true;
+      } catch (_) {}
+    }
+    if (target.x != null && target.y != null && api.dmt_EditorControl && api.dmt_EditorControl.zoomToRegion) {
+      const pad = 4 / MIL_TO_MM;
+      try {
+        await api.dmt_EditorControl.zoomToRegion(target.x / MIL_TO_MM - pad, target.y / MIL_TO_MM + pad, target.x / MIL_TO_MM + pad, target.y / MIL_TO_MM - pad);
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   function roundRect(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y);
@@ -3468,7 +3890,13 @@
     extractBoardFromEda,
     focusFindingOnCanvas,
     focusBomItemOnCanvas,
+    focusProbeOnCanvas,
     clearCanvasFocus,
+    discoverPowerTree,
+    bestProbePad,
+    buildBringupPlan,
+    traceFaultInBoard,
+    renderBringupMarkdown,
     renderMarkdownReport,
     renderAiFixPrompt,
     renderShareCardCanvas,
