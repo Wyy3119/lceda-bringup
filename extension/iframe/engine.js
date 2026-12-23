@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.10.2';
+  const VERSION = '0.11.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -393,6 +393,10 @@
         impact: f.impact,
         fix: f.fix,
         locationMm: f.locationMm || null,
+        destMm: f.destMm || null,
+        destLabel: f.destLabel || null,
+        capId: f.capId || null,
+        capDes: f.capDes || null,
         isHighSpeed: !!f.isHighSpeed,
       });
     };
@@ -698,6 +702,8 @@
             target: `${c.designator}.${ip.padNum} ↔ ${bestCap.designator}`,
             nets: [ip.net],
             targetPids: [ip.id, c.id, bestCap.id],
+            capId: bestCap.id,
+            capDes: bestCap.designator,
             locationMm: [round2(bestCap.x), round2(bestCap.y)],
             destMm: [round2(ip.x), round2(ip.y)],
             destLabel: `${c.designator}.${ip.padNum}`,
@@ -1598,6 +1604,214 @@
     try { if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected(); } catch (_) {}
   }
 
+  function findSafeSpotNear(tx, ty, radiiMm, board, minClearMm, excludeDes) {
+    const pads = board.pads || [];
+    const vias = board.vias || [];
+    const comps = board.components || [];
+    const traces = board.traces || [];
+    const bb = board.outlineBbox;
+    const angles = 12;
+    for (const r of radiiMm) {
+      for (let k = 0; k < angles; k++) {
+        const ang = (Math.PI * 2 * k) / angles;
+        const cx = tx + Math.cos(ang) * r;
+        const cy = ty + Math.sin(ang) * r;
+        if (bb) {
+          if (cx < bb[0] + 0.9 || cx > bb[2] - 0.9 || cy < bb[1] + 0.9 || cy > bb[3] - 0.9) continue;
+        }
+        let ok = true;
+        for (const p of pads) {
+          if (excludeDes && p.des === excludeDes) continue;
+          const pr = Math.max(p.w || 0.5, p.h || 0.5) * 0.5;
+          if (dist(cx, cy, p.x, p.y) < minClearMm + pr) { ok = false; break; }
+        }
+        if (!ok) continue;
+        for (const v of vias) {
+          if (dist(cx, cy, v.x, v.y) < minClearMm + (v.d || 0.6) * 0.5) { ok = false; break; }
+        }
+        if (!ok) continue;
+        if (minClearMm >= 1.2) {
+          for (const c of comps) {
+            if (excludeDes && c.designator === excludeDes) continue;
+            if (dist(cx, cy, c.x, c.y) < minClearMm) { ok = false; break; }
+          }
+          if (!ok) continue;
+        } else {
+          for (const t of traces) {
+            if (isGndNet(t.net)) continue;
+            if (pointToSegDist(cx, cy, t) < minClearMm + (t.w || 0.2) * 0.5) { ok = false; break; }
+          }
+          if (!ok) continue;
+        }
+        return [round2(cx), round2(cy)];
+      }
+    }
+    return null;
+  }
+
+  function summarizeDrcRaw(res) {
+    if (Array.isArray(res)) {
+      let totalCount = 0;
+      const summaries = [];
+      for (const grp of res) {
+        const c = (grp && typeof grp.count === 'number') ? grp.count : 1;
+        totalCount += c;
+        const gName = (grp && (grp.name || (Array.isArray(grp.title) ? grp.title.join(' ') : ''))) || 'DRC Error';
+        let detail = '';
+        try {
+          const first = grp && grp.list && grp.list[0] && grp.list[0].list && grp.list[0].list[0];
+          if (first && first.explanation && first.explanation.str) detail = ` — ${String(first.explanation.str).slice(0, 80)}`;
+        } catch (_) {}
+        summaries.push(`${gName} (${c})${detail}`);
+      }
+      return { executed: true, count: totalCount, summaries: summaries.slice(0, 8), error: null };
+    }
+    if (res === true) return { executed: true, count: 0, summaries: [], error: null };
+    if (res === false) return { executed: true, count: 1, summaries: ['原生严格 DRC 未通过'], error: null };
+    return { executed: false, count: null, summaries: [], error: '当前画布未返回 DRC 结果' };
+  }
+
+  async function applyPreviewFixes(result, board, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api) throw new Error('请在嘉立创 EDA 专业版编辑器内运行试修。');
+
+    const tx = {
+      createdViaIds: [],
+      movedComponents: [],
+      rebuiltPours: false,
+      actions: [],
+      skipped: [],
+      drcBefore: result && result.drc ? result.drc.count : null,
+      drcAfter: null,
+    };
+
+    const findings = (result && result.findings) || [];
+
+    // 1. HS-02: 为缺少回流地孔的高速换层过孔探测无碰撞位置并补打 GND 过孔（不保存）
+    const hs02 = findings.filter((f) => f.ruleId === 'HS-02' && f.locationMm).slice(0, 6);
+    if (hs02.length && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
+      for (const f of hs02) {
+        const [vx, vy] = f.locationMm;
+        const spot = findSafeSpotNear(vx, vy, [1.1, 1.4, 1.7], board, 0.55, null);
+        if (!spot) {
+          tx.skipped.push(`HS-02 ${f.target}：周边无安全空位，未打孔`);
+          continue;
+        }
+        try {
+          const via = await api.pcb_PrimitiveVia.create('GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.60 / MIL_TO_MM);
+          const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
+          if (vid) {
+            tx.createdViaIds.push(vid);
+            tx.actions.push(`补打 GND 回流孔 @ (${spot[0]}, ${spot[1]}) mm（服务 ${f.target}）`);
+          }
+        } catch (e) {
+          tx.skipped.push(`HS-02 ${f.target}：打孔失败（${String(e).slice(0, 40)}）`);
+        }
+      }
+    }
+
+    // 2. HS-03: 试挪过远的去耦电容至 IC 电源焊盘附近（保存原始坐标，支持一键精准回退！）
+    const hs03 = findings.filter((f) => f.ruleId === 'HS-03' && f.capId && f.destMm).slice(0, 4);
+    if (hs03.length && api.pcb_PrimitiveComponent && api.pcb_PrimitiveComponent.modify) {
+      for (const f of hs03) {
+        const [dx, dy] = f.destMm;
+        const spot = findSafeSpotNear(dx, dy, [2.2, 2.8, 3.6, 4.4], board, 1.6, f.capDes);
+        if (!spot) {
+          tx.skipped.push(`HS-03 ${f.capDes}：${f.destLabel} 周边拥挤，未挪动`);
+          continue;
+        }
+        try {
+          const raw = api.pcb_PrimitiveComponent.get ? await api.pcb_PrimitiveComponent.get(f.capId) : null;
+          if (raw && safeGet(raw, 'getState_PrimitiveLock', 'primitiveLock')) {
+            tx.skipped.push(`HS-03 ${f.capDes}：器件已锁定，未挪动`);
+            continue;
+          }
+          const origX = raw ? Number(safeGet(raw, 'getState_X', 'x')) : (f.locationMm[0] / MIL_TO_MM);
+          const origY = raw ? Number(safeGet(raw, 'getState_Y', 'y')) : (f.locationMm[1] / MIL_TO_MM);
+          const origRot = raw ? (Number(safeGet(raw, 'getState_Rotation', 'rotation')) || 0) : 0;
+          await api.pcb_PrimitiveComponent.modify(f.capId, { x: spot[0] / MIL_TO_MM, y: spot[1] / MIL_TO_MM });
+          tx.movedComponents.push({
+            id: f.capId,
+            designator: f.capDes,
+            fromX: origX,
+            fromY: origY,
+            fromRot: origRot,
+            toX: spot[0] / MIL_TO_MM,
+            toY: spot[1] / MIL_TO_MM,
+          });
+          tx.actions.push(`试挪 ${f.capDes} → (${spot[0]}, ${spot[1]}) mm（贴近 ${f.destLabel}，请人工核对短线）`);
+        } catch (e) {
+          tx.skipped.push(`HS-03 ${f.capDes}：挪动失败（${String(e).slice(0, 40)}）`);
+        }
+      }
+    }
+
+    // 3. POUR-01（或补了 GND 过孔）: 尝试官方重建全部覆铜
+    const needPour = findings.some((f) => f.ruleId === 'POUR-01') || tx.createdViaIds.length > 0;
+    if (needPour && api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
+      try {
+        await api.pcb_PrimitivePour.rebuildAllCopperRegions();
+        tx.rebuiltPours = true;
+        tx.actions.push('已重建全部覆铜区域');
+      } catch (e) {
+        tx.skipped.push(`重建覆铜失败（${String(e).slice(0, 40)}）`);
+      }
+    }
+
+    // 4. 预览后立即复跑一次原生严格 DRC（不保存文档）
+    if (api.pcb_Drc && api.pcb_Drc.check) {
+      try {
+        const res = await api.pcb_Drc.check(true, false, true);
+        const s = summarizeDrcRaw(res);
+        tx.drcAfter = s.executed ? s.count : null;
+      } catch (_) {}
+    }
+
+    // 5. 高亮刚才挪动的器件方便人工审核
+    const reviewPids = tx.movedComponents.map((m) => m.id).concat(tx.createdViaIds);
+    if (reviewPids.length && api.pcb_SelectControl && api.pcb_SelectControl.doSelectPrimitives) {
+      try { await api.pcb_SelectControl.doSelectPrimitives(reviewPids); } catch (_) {}
+    }
+
+    return tx;
+  }
+
+  async function rollbackPreviewFixes(tx, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !tx) return { restoredComps: 0, deletedVias: 0 };
+    let deletedVias = 0;
+    let restoredComps = 0;
+    if (tx.createdViaIds && tx.createdViaIds.length && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.delete) {
+      try {
+        await api.pcb_PrimitiveVia.delete(tx.createdViaIds);
+        deletedVias = tx.createdViaIds.length;
+      } catch (_) {
+        for (const vid of tx.createdViaIds) {
+          try { await api.pcb_PrimitiveVia.delete([vid]); deletedVias++; } catch (_) {}
+        }
+      }
+    }
+    if (tx.movedComponents && tx.movedComponents.length && api.pcb_PrimitiveComponent && api.pcb_PrimitiveComponent.modify) {
+      for (const m of tx.movedComponents) {
+        try {
+          await api.pcb_PrimitiveComponent.modify(m.id, { x: m.fromX, y: m.fromY, rotation: m.fromRot });
+          restoredComps++;
+        } catch (_) {}
+      }
+    }
+    if (tx.rebuiltPours && api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
+      try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
+    }
+    await clearCanvasFocus(api);
+    return { restoredComps, deletedVias };
+  }
+
+  async function commitPreviewFixes(edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !api.pcb_Document || !api.pcb_Document.save) return false;
+    return Boolean(await api.pcb_Document.save());
+  }
+
   function renderAiFixPrompt(result) {
     const actionable = (result.findings || []).filter((f) => f.severity === 'P0' || f.severity === 'P1');
     const lines = [
@@ -1782,6 +1996,10 @@
     renderMarkdownReport,
     renderAiFixPrompt,
     renderShareCardCanvas,
+    findSafeSpotNear,
+    applyPreviewFixes,
+    rollbackPreviewFixes,
+    commitPreviewFixes,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

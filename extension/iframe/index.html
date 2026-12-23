@@ -161,6 +161,22 @@
     color: var(--muted);
     text-align: center;
   }
+  .review-bar {
+    background: #FFFBEB;
+    border: 1px solid #FCD34D;
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    font-size: 12px;
+    color: #78350F;
+  }
+  .review-bar .rb-hd { font-weight: 800; margin-bottom: 4px; color: #92400E; }
+  .review-bar ul { margin: 4px 0 8px 18px; padding: 0; }
+  .review-bar .rb-btns { display: flex; gap: 8px; }
+  button.save-btn { background: #059669; border-color: #059669; color: #fff; }
+  button.save-btn:hover { background: #047857; }
+  button.rollback-btn { background: #FFFFFF; border-color: #DC2626; color: #DC2626; }
+  button.rollback-btn:hover { background: #FEF2F2; }
   #shareCanvas { display: none; }
 </style>
 </head>
@@ -171,7 +187,8 @@
       <span id="boardMeta">DRC 通过 ≠ 焊出来能用 · 纯本地运行</span>
     </div>
     <div class="actions">
-      <button class="primary" id="btnScan">重新体检</button>
+      <button class="primary" id="btnScan">体检</button>
+      <button id="btnAutoFix" title="在画布上试修可安全操作（补 GND 孔 / 试挪过远电容 / 重建覆铜），不自动保存，支持审核后保存或一键回退">试修</button>
       <button id="btnAiFix" title="生成结构化提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">AI 修复</button>
       <button id="btnClear">清高亮</button>
       <button id="btnCard">体检卡</button>
@@ -193,6 +210,8 @@
   const app = document.getElementById('app');
   const boardMeta = document.getElementById('boardMeta');
   let lastResult = null;
+  let lastBoard = null;
+  let pendingTx = null;
   let activeFilter = 'ALL';
 
   function esc(s) {
@@ -256,7 +275,27 @@
       </div>`;
     }).join('') : `<div class="empty">✅ 当前筛选下没有问题！${activeFilter === 'ALL' ? '（未发现明显结构坑，仍建议首电限流点测）' : ''}</div>`;
 
+    let reviewHtml = '';
+    if (pendingTx) {
+      const drcTxt = (pendingTx.drcBefore != null || pendingTx.drcAfter != null)
+        ? `（原生 DRC：${pendingTx.drcBefore == null ? '?' : pendingTx.drcBefore} → ${pendingTx.drcAfter == null ? '?' : pendingTx.drcAfter}）`
+        : '';
+      const actLis = pendingTx.actions.map((a) => `<li>${esc(a)}</li>`).join('') || '<li>本次未找到可直接安全自动修改的条目（请参考下方清单或点「AI 修复」）。</li>';
+      const skipLis = pendingTx.skipped.map((s) => `<li style="color:#9A3412">跳过：${esc(s)}</li>`).join('');
+      const hasChanges = pendingTx.createdViaIds.length || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
+      reviewHtml = `
+        <div class="review-bar">
+          <div class="rb-hd">🛠️ 试修预览中（尚未保存）${esc(drcTxt)}</div>
+          <ul>${actLis}${skipLis}</ul>
+          <div class="rb-btns">
+            ${hasChanges ? '<button class="save-btn" id="btnCommitTx">✅ 确认保存</button>' : ''}
+            ${hasChanges ? '<button class="rollback-btn" id="btnRollbackTx">↩️ 一键回退</button>' : '<button id="btnDismissTx">关闭提示</button>'}
+          </div>
+        </div>`;
+    }
+
     app.innerHTML = `
+      ${reviewHtml}
       <div class="contrast">
         <div class="kpi">
           <div class="lbl">嘉立创原生严格 DRC</div>
@@ -277,6 +316,21 @@
       <div class="list">${cardsHtml}</div>
       <div class="foot">纯本地运行 · 不上传图纸 · 仅做几何防呆，不编造假阻抗数值${r.stats.planeCheckActive ? '' : ' · 未检测到地铜皮（跨分割检查已跳过）'} · v${esc(r.version)}</div>
     `;
+
+    const btnCommit = document.getElementById('btnCommitTx');
+    if (btnCommit) btnCommit.addEventListener('click', async () => {
+      await M.commitPreviewFixes();
+      pendingTx = null;
+      await scan();
+    });
+    const btnRollback = document.getElementById('btnRollbackTx');
+    if (btnRollback) btnRollback.addEventListener('click', async () => {
+      await M.rollbackPreviewFixes(pendingTx);
+      pendingTx = null;
+      await scan();
+    });
+    const btnDismiss = document.getElementById('btnDismissTx');
+    if (btnDismiss) btnDismiss.addEventListener('click', () => { pendingTx = null; render(); });
 
     app.querySelectorAll('.pill').forEach((el) => {
       el.addEventListener('click', () => {
@@ -332,9 +386,10 @@
       }
       const board = await M.extractBoardFromEda(api, true);
       if (!board.components.length && !board.traces.length) {
-        app.innerHTML = '<div class="status">当前未检测到打开的 PCB 图元。<br/><br/>请先在嘉立创专业版中切到一份 PCB 标签页，再点右上角「重新体检」。</div>';
+        app.innerHTML = '<div class="status">当前未检测到打开的 PCB 图元。<br/><br/>请先在嘉立创专业版中切到一份 PCB 标签页，再点右上角「体检」。</div>';
         return;
       }
+      lastBoard = board;
       lastResult = M.buildAuditResult(board);
       render();
     } catch (err) {
@@ -343,6 +398,28 @@
   }
 
   document.getElementById('btnScan').addEventListener('click', scan);
+  document.getElementById('btnAutoFix').addEventListener('click', async () => {
+    if (!lastResult || !lastBoard) return;
+    if (pendingTx) {
+      app.scrollTop = 0;
+      return;
+    }
+    app.innerHTML = '<div class="status">正在画布上执行可回退试修（不自动保存）并复跑严格 DRC…</div>';
+    try {
+      pendingTx = await M.applyPreviewFixes(lastResult, lastBoard);
+      const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
+      if (api) {
+        lastBoard = await M.extractBoardFromEda(api, false);
+        lastResult = M.buildAuditResult(lastBoard);
+        if (pendingTx.drcAfter != null) {
+          lastResult.drc = { executed: true, count: pendingTx.drcAfter, summaries: [], error: null };
+        }
+      }
+      render();
+    } catch (err) {
+      app.innerHTML = `<div class="status" style="color:#DC2626">试修失败：${esc(err && err.message ? err.message : String(err))}</div>`;
+    }
+  });
   document.getElementById('btnClear').addEventListener('click', () => M.clearCanvasFocus());
   document.getElementById('btnAiFix').addEventListener('click', async (ev) => {
     if (!lastResult) return;
