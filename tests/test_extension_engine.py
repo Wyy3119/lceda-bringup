@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.10.1.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.10.2.eext"
 
 
 def _find_node() -> str | None:
@@ -217,20 +217,32 @@ assert.ok(v09Ids.has('STACK-01'), 'STACK-01 missing');
 // 6. v0.10.0 regressions: ETH_3V3 power rail excluded from HS-02, POUR-02 dead GND island, renderAiFixPrompt
 const v10 = M.buildAuditResult({
   name: 'v10_regressions',
-  components: [{ id: 'u1', designator: 'U1', name: 'STM32', role: 'ic', x: 20, y: 20 }],
-  pads: [{ id: 'p1', designator: 'U1', padNum: '1', net: 'ETH_3V3', x: 20, y: 20 }],
+  components: [
+    { id: 'u1', designator: 'U1', name: 'STM32', role: 'ic', x: 20, y: 20 },
+    { id: 'c1', designator: 'C1', name: '100nF', role: 'capacitor', x: 45, y: 20 },
+  ],
+  pads: [
+    { id: 'p1', designator: 'U1', padNum: '1', net: 'ETH_3V3', x: 20, y: 20 },
+    { id: 'p2', designator: 'C1', padNum: '1', net: 'ETH_3V3', x: 45, y: 20 },
+    { id: 'p3', designator: 'C1', padNum: '2', net: 'GND', x: 46, y: 20 },
+  ],
   traces: [],
   vias: [{ id: 'v1', net: 'ETH_3V3', x: 30, y: 20, d: 0.6 }, { id: 'vg', net: 'GND', x: 2, y: 2, d: 0.6 }],
-  copperRegions: [{ net: 'GND', layer: 1, kind: 'poured', rings: [[[10, 10], [16, 10], [16, 16], [10, 16]]], bbox: [10, 10, 16, 16] }],
+  copperRegions: [
+    { net: 'GND', layer: 1, kind: 'poured', rings: [[[10, 10], [16, 10], [16, 16], [10, 16]]], bbox: [10, 10, 16, 16] },
+    { net: 'GND', layer: 2, kind: 'poured', rings: [[[10, 10], [16, 10], [16, 16], [10, 16]]], bbox: [10, 10, 16, 16] },
+  ],
   keepouts: [],
   outlineBbox: [0, 0, 50, 40],
   stackupOrder: [1, 2],
-  drc: { executed: true, count: 0 },
+  drc: { executed: true, count: 1, summaries: ['Netlist Error (1) — Import Changes mismatch'] },
 });
 assert.ok(!v10.findings.some(f => f.ruleId === 'HS-02' && f.nets.includes('ETH_3V3')), 'ETH_3V3 power rail leaked into HS-02');
-assert.ok(v10.findings.some(f => f.ruleId === 'POUR-02'), 'POUR-02 floating GND island missed');
+const p2List = v10.findings.filter(f => f.ruleId === 'POUR-02');
+assert.strictEqual(p2List.length, 1, 'same-XY L1/L2 POUR-02 islands must merge');
+assert.ok(p2List[0].title.includes('L1/L2'), 'merged POUR-02 title should list L1/L2');
 const aiPrompt = M.renderAiFixPrompt(v10);
-assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建'), 'AI fix prompt missing key details');
+assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && aiPrompt.includes('Netlist Error (1)') && aiPrompt.includes('U1.1') && aiPrompt.includes('备份'), 'AI fix prompt missing v0.10.2 details');
 console.log('NODE_ENGINE_OK score=' + bad.score + ' rules=' + Array.from(ruleIds).sort().join(','));
 """
         proc = subprocess.run(

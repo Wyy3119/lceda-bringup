@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.10.1';
+  const VERSION = '0.10.2';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -699,8 +699,10 @@
             nets: [ip.net],
             targetPids: [ip.id, c.id, bestCap.id],
             locationMm: [round2(bestCap.x), round2(bestCap.y)],
+            destMm: [round2(ip.x), round2(ip.y)],
+            destLabel: `${c.designator}.${ip.padNum}`,
             impact: `电源脚附近未发现就近去耦电容（最近同网电容距此 ${minD.toFixed(1)} mm），走线寄生电感偏大，高频滤波能力大幅下降。`,
-            fix: `把 ${bestCap.designator} 拖近到 ${c.designator}.${ip.padNum} 电源脚 3 mm 以内并直接短线打地孔。`,
+            fix: `把 ${bestCap.designator}（${round2(bestCap.x)}, ${round2(bestCap.y)} mm）拖近到 ${c.designator}.${ip.padNum}（${round2(ip.x)}, ${round2(ip.y)} mm）3 mm 以内并短线打地孔。`,
           });
         }
       }
@@ -1092,21 +1094,30 @@
       deadIslands.push({ reg, area });
     }
     deadIslands.sort((a, b) => b.area - a.area);
-    for (const { reg, area } of deadIslands.slice(0, 4)) {
-      const cx = round2((reg.bbox[0] + reg.bbox[2]) / 2);
-      const cy = round2((reg.bbox[1] + reg.bbox[3]) / 2);
+    const islandGroups = new Map();
+    for (const item of deadIslands) {
+      const cx = round2((item.reg.bbox[0] + item.reg.bbox[2]) / 2);
+      const cy = round2((item.reg.bbox[1] + item.reg.bbox[3]) / 2);
+      const key = `${Math.round(cx * 2)}:${Math.round(cy * 2)}`;
+      if (!islandGroups.has(key)) islandGroups.set(key, { cx, cy, layers: new Set(), maxArea: 0, net: item.reg.net });
+      const g = islandGroups.get(key);
+      g.layers.add(`L${item.reg.layer}`);
+      if (item.area > g.maxArea) g.maxArea = item.area;
+    }
+    for (const g of Array.from(islandGroups.values()).slice(0, 4)) {
+      const lTxt = Array.from(g.layers).sort().join('/');
       pushFinding({
         ruleId: 'POUR-02',
         severity: 'P1',
         category: 'stackup',
         isHighSpeed: true,
-        title: `L${reg.layer} 存在浮空孤岛地铜皮（约 ${area.toFixed(1)} mm²）`,
-        target: `L${reg.layer} @ (${cx}, ${cy}) mm`,
-        nets: [reg.net],
+        title: `${lTxt} 存在浮空孤岛地铜皮（约 ${g.maxArea.toFixed(1)} mm²）`,
+        target: `${lTxt} @ (${g.cx}, ${g.cy}) mm`,
+        nets: [g.net],
         targetPids: [],
-        locationMm: [cx, cy],
+        locationMm: [g.cx, g.cy],
         impact: '未接地的孤岛铜皮无法屏蔽干扰，反而在高频下起寄生天线/耦合片作用，容易拉差 EMC。',
-        fix: `在 (${cx}, ${cy}) mm 处补打 GND 缝合过孔连回地平面，或在铺铜设置中开启「删除孤岛」。`,
+        fix: `先确认 (${g.cx}, ${g.cy}) mm 处是否为安装孔隔离环/非电气区；如属普通碎铜请打 GND 缝合过孔或开启「删除孤岛」。`,
       });
     }
 
@@ -1183,6 +1194,7 @@
       drc: {
         executed: !!drc.executed,
         count: drc.count,
+        summaries: Array.isArray(drc.summaries) ? drc.summaries : [],
         error: drc.error || null,
       },
       score,
@@ -1419,21 +1431,34 @@
     }
 
     // Optional native strict DRC comparison (Fail-Closed: never treat undefined as 0 errors)
-    let drc = { executed: false, count: null, error: null };
+    let drc = { executed: false, count: null, summaries: [], error: null };
     if (runDrc !== false && api.pcb_Drc && api.pcb_Drc.check) {
       try {
         const res = await api.pcb_Drc.check(true, false, true);
         if (Array.isArray(res)) {
-          drc = { executed: true, count: res.length, error: null };
+          let totalCount = 0;
+          const summaries = [];
+          for (const grp of res) {
+            const c = (grp && typeof grp.count === 'number') ? grp.count : 1;
+            totalCount += c;
+            const gName = (grp && (grp.name || (Array.isArray(grp.title) ? grp.title.join(' ') : ''))) || 'DRC Error';
+            let detail = '';
+            try {
+              const first = grp && grp.list && grp.list[0] && grp.list[0].list && grp.list[0].list[0];
+              if (first && first.explanation && first.explanation.str) detail = ` — ${String(first.explanation.str).slice(0, 80)}`;
+            } catch (_) {}
+            summaries.push(`${gName} (${c})${detail}`);
+          }
+          drc = { executed: true, count: totalCount, summaries: summaries.slice(0, 8), error: null };
         } else if (res === true) {
-          drc = { executed: true, count: 0, error: null };
+          drc = { executed: true, count: 0, summaries: [], error: null };
         } else if (res === false) {
-          drc = { executed: true, count: 1, error: null };
+          drc = { executed: true, count: 1, summaries: ['原生严格 DRC 未通过（请在 DRC 面板查看明细）'], error: null };
         } else {
-          drc = { executed: false, count: null, error: '当前画布未返回 DRC 结果（请手动运行一次 DRC）' };
+          drc = { executed: false, count: null, summaries: [], error: '当前画布未返回 DRC 结果（请手动运行一次 DRC）' };
         }
       } catch (e) {
-        drc = { executed: false, count: null, error: String(e) };
+        drc = { executed: false, count: null, summaries: [], error: String(e) };
       }
     }
 
@@ -1576,15 +1601,22 @@
   function renderAiFixPrompt(result) {
     const actionable = (result.findings || []).filter((f) => f.severity === 'P0' || f.severity === 'P1');
     const lines = [
-      `你是资深硬件/PCB 工程师，请直接修复嘉立创 EDA 专业版工程 **${result.boardName}** 中的以下下单前体检风险（当前：照妖镜评分 **${result.score}/100**，${result.verdictText}；原生 DRC：${result.drc.executed ? (result.drc.count === 0 ? '0 错误' : result.drc.count + ' 项违规') : '未执行'}）。`,
+      `你是资深硬件/PCB 工程师，请协助修复嘉立创 EDA 专业版工程 **${result.boardName}** 的下单前体检风险（当前：照妖镜评分 **${result.score}/100**，${result.verdictText}；原生 DRC：${result.drc.executed ? (result.drc.count === 0 ? '0 错误' : result.drc.count + ' 项违规') : '未执行'}）。`,
       '',
-      '## 必须修复清单（按优先级）',
+      '> 安全前提：**修改前请先另存/备份工程副本**；不要盲目移动密排区器件或自动绕线覆盖现有信号线，每项修改后必须跑严格 DRC 确认无新短路。',
     ];
+    if (result.drc && result.drc.executed && result.drc.count > 0 && Array.isArray(result.drc.summaries) && result.drc.summaries.length) {
+      lines.push('', '## 0. 原生严格 DRC 违规明细（先修）');
+      result.drc.summaries.forEach((s) => lines.push(`- ${s}`));
+    }
+    lines.push('', '## 必须修复清单（按优先级）');
     if (!actionable.length) {
       lines.push('- 当前未检出 P0/P1 阻断项，请仅做首电限流与丝印/极性复核。');
     } else {
       actionable.forEach((f, idx) => {
-        const loc = f.locationMm ? ` @ (${f.locationMm[0]}, ${f.locationMm[1]}) mm` : '';
+        const loc = f.locationMm
+          ? (f.destMm ? ` @ (${f.locationMm[0]}, ${f.locationMm[1]}) mm → ${f.destLabel || '目标'} (${f.destMm[0]}, ${f.destMm[1]}) mm` : ` @ (${f.locationMm[0]}, ${f.locationMm[1]}) mm`)
+          : '';
         const nets = (f.nets && f.nets.length) ? ` [网络: ${f.nets.join(', ')}]` : '';
         lines.push(`${idx + 1}. **[${f.severity} / ${f.ruleId}]** ${f.title}${nets}${loc}`);
         lines.push(`   - 风险：${f.impact}`);
@@ -1595,8 +1627,8 @@
       '',
       '## 验收闭环要求',
       '1. 修改完成后执行 **工具 → 铺铜管理器 → 全部重建**；',
-      '2. 运行 **嘉立创原生严格 DRC** 确保 `0` 错误；',
-      '3. 重新打开 **下单前照妖镜** 复测，确保 `P0 = 0` 且评分显著提升；',
+      '2. 运行 **嘉立创原生严格 DRC** 确保 `0` 错误（若有新增短路立即回滚该步）；',
+      '3. 重新打开 **下单前照妖镜** 复测，确保 `P0 = 0` 且评分提升；',
       '4. 不要编造 50Ω/90Ω/100Ω 阻抗数值，如改了叠层请同步在报告注明。'
     );
     return lines.join('\n');
