@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.16.1.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.16.2.eext"
 
 
 def _find_node() -> str | None:
@@ -625,6 +625,43 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(bomComps.get('u1').locked, true, 'must preserve primitiveLock after swap');
   await M.rollbackBomSwap(txSwap, bomEda);
   assert.strictEqual(bomComps.get('u1').sup, 'C2891839', 'rollback must restore exact original Cxxxxx');
+
+  // 15. v0.16.2: reject C99* community pseudo-parts, cold-start retry, desc passive extract, consolidation tip & CSV export
+  assert.strictEqual(M.isRealLcscId('C14663'), true);
+  assert.strictEqual(M.isRealLcscId('C9900014849'), false, 'C99* community pseudo-part must be rejected');
+  assert.strictEqual(M.extractPassiveValFromDesc('容值:100nF;精度:±10%;'), '100nF');
+  let retryFlag = 0;
+  const v162Eda = {
+    lib_Device: {
+      searchByProperties: async ({ supplierId }) => {
+        if (supplierId === 'C72043') return [{ uuid: 'l1', name: '19-217/GHC', supplierId: 'C72043', footprintName: '0603', description: '发光颜色:翠绿色;', otherProperty: { 'Supplier Part': 'C72043', 'JLCPCB Part Class': 'Extended Part' } }];
+        if (supplierId === 'C11111') return [{ uuid: 'r1', name: '10kA', supplierId: 'C11111', footprintName: '0603', description: '阻值:10kΩ;', otherProperty: { 'Supplier Part': 'C11111', 'JLCPCB Part Class': 'Extended Part' } }];
+        if (supplierId === 'C22222') return [{ uuid: 'r2', name: '10kB', supplierId: 'C22222', footprintName: '0603', description: '阻值:10kΩ;', otherProperty: { 'Supplier Part': 'C22222', 'JLCPCB Part Class': 'Basic Part' } }];
+        return [];
+      },
+      search: async (kw) => {
+        if (/LED 0603 绿/.test(kw)) {
+          if (retryFlag === 0) { retryFlag++; throw Object.assign(new Error('DOCUMENT_NOT_READY'), { code: 'DOCUMENT_NOT_READY' }); }
+          return [
+            { uuid: 'bad', name: 'FAKE_LED', supplierId: 'C9900014849', footprintName: 'LED0603-RD_GREEN', description: '绿色', otherProperty: { 'Supplier Part': 'C9900014849', 'JLCPCB Part Class': 'Basic Part' } },
+          ];
+        }
+        return [];
+      },
+    },
+  };
+  const v162Rep = await M.scanBomCostDown({
+    components: [
+      { id: 'led1', designator: 'LED1', name: '19-217/GHC', supplierId: 'C72043', footprint: 'LED0603', role: 'led' },
+      { id: 'ra', designator: 'R1', name: '10kA', supplierId: 'C11111', footprint: 'R0603', role: 'resistor' },
+      { id: 'rb', designator: 'R2', name: '10kB', supplierId: 'C22222', footprint: 'R0603', role: 'resistor' },
+    ],
+  }, v162Eda);
+  assert.strictEqual(retryFlag, 1, 'must auto-retry once on DOCUMENT_NOT_READY');
+  assert.strictEqual(v162Rep.dropInCount, 0, 'C99* community pseudo-part must NEVER be recommended as drop-in Basic Part');
+  assert.ok(v162Rep.consolidateTips.length === 1 && v162Rep.consolidateTips[0].includes('10kΩ'), 'must flag duplicate 10k 0603 BOM consolidation');
+  const csv = M.renderBomCsv(v162Rep);
+  assert.ok(csv.startsWith('\uFEFF') && csv.includes('C72043') && csv.includes('推荐平替编号'), 'CSV must have UTF-8 BOM and columns');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

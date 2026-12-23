@@ -488,15 +488,23 @@
         <div class="kpi"><div class="lbl">未命中</div><div class="val" style="color:#DC2626;font-size:20px">${b.notFoundCount}</div></div>
         <div class="kpi"><div class="lbl">可直替</div><div class="val" style="color:#2563EB;font-size:20px">${b.dropInCount}</div></div>
       </div>
-      <div class="punch" style="gap:8px">
-        <span style="font-size:11px">${esc(b.estFeeSavedNote)}</span>
+      <div class="punch" style="gap:6px">
+        <span style="font-size:11px;flex:1">${esc(b.estFeeSavedNote)}</span>
+        <button id="btnExportBomCsv" style="background:#fff;color:#059669;border-color:#059669">导出 CSV</button>
         <button id="btnBackAudit" style="background:#fff;color:#0F172A">返回体检</button>
       </div>
+      ${(b.consolidateTips && b.consolidateTips.length) ? `<div class="review-bar"><div class="rb-hd">📦 BOM 合单省料盘提示</div><ul>${b.consolidateTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''}
       <div class="list">${cards}</div>
       ${b.truncatedGroups ? `<div class="foot">本次优先核验前 ${b.totalGroups} 种物料，另有 ${b.truncatedGroups} 种未展开。</div>` : ''}
-      <div class="foot">数据实时来自嘉立创系统库 · 绝不编造单价/库存 · v${esc(M.VERSION)}</div>`;
+      <div class="foot">数据实时来自嘉立创系统库（已过滤 C99 社区伪编号）· 绝不编造单价/库存 · v${esc(M.VERSION)}</div>`;
     const back = document.getElementById('btnBackAudit');
     if (back) back.addEventListener('click', () => render());
+    const expCsv = document.getElementById('btnExportBomCsv');
+    if (expCsv) expCsv.addEventListener('click', async () => {
+      const blob = new Blob([M.renderBomCsv(b)], { type: 'text/csv;charset=utf-8' });
+      const bname = (lastResult && lastResult.boardName) || 'PCB';
+      await saveBlob(blob, `${bname}_BOM降本清单.csv`);
+    });
     const cb = document.getElementById('btnCommitBom');
     if (cb) cb.addEventListener('click', async () => { await M.commitPreviewFixes(); pendingBomTx = null; await runBomScan(); });
     const rb = document.getElementById('btnRollbackBom');

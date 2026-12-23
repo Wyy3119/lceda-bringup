@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.16.1';
+  const VERSION = '0.16.2';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -2863,6 +2863,29 @@
     return s.split('_')[0];
   }
 
+  function isRealLcscId(code) {
+    const s = String(code || '').trim().toUpperCase();
+    // 排除社区伪编号（C99xxxxxxx，如 EasyEDA 文档明确提醒的脏数据）
+    if (!/^C\d+$/.test(s)) return false;
+    if (/^C99\d{5,}$/.test(s)) return false;
+    return true;
+  }
+
+  function extractPassiveValFromDesc(desc) {
+    const m = String(desc || '').match(/(?:容值|阻值|电感值)\s*[:：]\s*([^;；\s]+)/);
+    return m ? m[1].trim() : '';
+  }
+
+  function extractLedColor(text) {
+    const s = String(text || '');
+    if (/翠绿|绿色|绿光|green|GHC|GRN|\b0603G\b/i.test(s)) return ['绿', /绿|green|GHC|GRN|0603G|0805G|0402G/i];
+    if (/红色|红光|红灯|\bred\b|RHC|SUR|\b0603R\b/i.test(s)) return ['红', /红|red|RHC|0603R|0805R|0402R/i];
+    if (/蓝色|蓝光|蓝灯|blue|BHC|\b0603B\b/i.test(s)) return ['蓝', /蓝|blue|BHC|0603B|0805B|0402B/i];
+    if (/黄色|黄光|琥珀|yellow|amber|YHC|\b0603Y\b/i.test(s)) return ['黄', /黄|琥珀|yellow|amber|YHC|0603Y|0805Y|0402Y/i];
+    if (/白色|白光|白灯|white|WHC|\b0603W\b/i.test(s)) return ['白', /白|white|WHC|0603W|0805W|0402W/i];
+    return ['', null];
+  }
+
   function devMeta(dev) {
     if (!dev || typeof dev !== 'object') return null;
     const op = dev.otherProperty || {};
@@ -2948,12 +2971,19 @@
 
     const searchDevs = async (kw, pageSize) => {
       if (!kw || !api.lib_Device.search) return [];
-      try {
-        const r = await api.lib_Device.search(kw, undefined, undefined, undefined, pageSize || 8, 1);
-        return Array.isArray(r) ? r.map(devMeta).filter(Boolean) : [];
-      } catch (_) {
-        return [];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const r = await api.lib_Device.search(kw, undefined, undefined, undefined, pageSize || 8, 1);
+          return Array.isArray(r) ? r.map(devMeta).filter(Boolean) : [];
+        } catch (e) {
+          if (attempt === 0 && /DOCUMENT_NOT_READY|尚未初始化/i.test(String(e && (e.code || e.message) || e))) {
+            await new Promise((res) => setTimeout(res, 1500));
+            continue;
+          }
+          return [];
+        }
       }
+      return [];
     };
 
     for (const g of list) {
@@ -2975,55 +3005,72 @@
       let swapCand = null;
       const advisoryAlts = [];
 
-      if (cur && cur.partClass === 'basic') {
+      if (cur && cur.partClass === 'basic' && isRealLcscId(cur.supplierId)) {
         status = 'basic_ok';
         note = '已是嘉立创基础库，无 SMT 换料费。';
       } else {
-        // 1. 先搜同封装、同规格的立创基础库直替（仅限 Basic Part 且封装严格一致！）
+        // 1. 先搜同封装、同规格的立创基础库直替（严格过滤 C99* 社区伪编号 + 仅限 Basic Part 且封装一致！）
         const searchTerms = [];
+        let colorRe = null;
+        const descVal = cur ? extractPassiveValFromDesc(cur.description) : '';
+        const isLed = g.role === 'led' || /^LED\d*/i.test(g.designators[0] || '') || /发光二极管/i.test(cur ? cur.description : '');
+        const isPptc = /^F\d+/i.test(g.designators[0] || '') || /自恢复保险丝|PPTC/i.test(`${g.mpn} ${g.name} ${cur ? cur.description : ''}`);
         if (g.role === 'resistor' || g.role === 'capacitor') {
-          const val = g.value || (cur && cur.value) || g.name;
+          const val = g.value || descVal || (cur && cur.value) || g.name;
           if (val && g.pkg) searchTerms.push(`${val} ${g.pkg}`);
+        } else if (isLed && g.pkg) {
+          const [colCn, colPat] = extractLedColor(`${g.mpn} ${g.name} ${cur ? cur.description : ''}`);
+          colorRe = colPat;
+          if (colCn) searchTerms.push(`LED ${g.pkg} ${colCn}`);
+          searchTerms.push(`KT-${g.pkg}${colCn === '绿' ? 'G' : (colCn === '红' ? 'R' : (colCn === '蓝' ? 'B' : ''))}`);
         } else if (catHit && !catHit.crossPkg) {
           for (const a of catHit.alts) searchTerms.push(a);
         } else if (g.mpn || (cur && cur.mpn)) {
           searchTerms.push(g.mpn || cur.mpn);
         }
         for (const term of searchTerms.slice(0, 2)) {
-          const cands = await searchDevs(term, 10);
+          const cands = await searchDevs(term, 12);
           const pick = cands.find((d) =>
             d.partClass === 'basic' &&
-            d.supplierId &&
+            isRealLcscId(d.supplierId) &&
             (!cur || d.supplierId !== cur.supplierId) &&
-            (!g.pkg || d.pkg === g.pkg)
+            (!g.pkg || d.pkg === g.pkg) &&
+            (!colorRe || colorRe.test(`${d.name} ${d.mpn} ${d.description}`))
           );
           if (pick) {
             swapCand = pick;
             break;
           }
         }
-        // 2. 再查跨系列/跨封装平替建议（只展示、绝不盲换）
+        // 2. 再查跨系列/跨封装平替建议（同样排除 C99* 社区伪编号，只展示绝不盲换）
         if (catHit && catHit.crossPkg) {
           for (const a of catHit.alts.slice(0, 2)) {
-            const hits = await searchDevs(a, 5);
-            const best = hits.find((h) => h.partClass === 'basic' && h.supplierId) || hits.find((h) => h.supplierId) || null;
+            const hits = await searchDevs(a, 6);
+            const best = hits.find((h) => h.partClass === 'basic' && isRealLcscId(h.supplierId)) || hits.find((h) => isRealLcscId(h.supplierId)) || null;
             if (best) advisoryAlts.push(best);
           }
+        }
+        if (isPptc && !swapCand && !advisoryAlts.length && g.pkg) {
+          const hits = await searchDevs(`PPTC ${g.pkg}`, 6);
+          const best = hits.find((h) => h.partClass === 'basic' && isRealLcscId(h.supplierId) && h.pkg === g.pkg);
+          if (best) advisoryAlts.push(best);
         }
         if (swapCand) {
           status = 'drop_in_basic';
           dropInCount++;
-          note = (catHit && catHit.note) || `已找到立创基础库同封装（${swapCand.pkg || g.pkg}）候选，可一键试换（核对耐压/精度/电流）。`;
+          note = (catHit && catHit.note) || `已找到立创基础库同封装（${swapCand.pkg || g.pkg}）候选，可一键试换（核对耐压/精度/电流${isLed ? '/正向压降Vf' : ''}）。`;
         } else if (advisoryAlts.length) {
           status = 'review_alt';
           reviewAltCount++;
-          note = catHit.note;
+          note = (catHit && catHit.note) || '找到同封装参考候选，请人工核对保持电流/跳闸电流/耐压等关键参数后再替换。';
         } else if (!cur) {
           status = 'not_found';
           note = '未在立创系统库检索到此料号（可能是 AI 编造编号/无 C 编号/本地库器件），打板前请人工核实！';
         } else {
           status = 'extended_no_alt';
-          note = '当前为扩展库，暂未自动命中同封装基础库平替（SMT 换料费与实时库存请以立创下单页为准）。';
+          note = isLed
+            ? '当前 LED 为扩展库（已过滤 C99 社区伪编号），未命中同封装同色基础库直替。'
+            : '当前为扩展库（已过滤 C99 社区伪编号），暂未自动命中同封装基础库平替（SMT 换料费与实时库存请以立创下单页为准）。';
         }
       }
 
@@ -3046,6 +3093,23 @@
     const order = { drop_in_basic: 0, not_found: 1, review_alt: 2, extended_no_alt: 3, basic_ok: 4 };
     items.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
 
+    // BOM 合单提示：同一封装 + 同一阻/容值却使用 ≥2 个不同立创编号（重复占 SMT 飞达料盘）
+    const valGroups = new Map();
+    for (const it of items) {
+      const val = (it.current && extractPassiveValFromDesc(it.current.description)) || (it.current && it.current.value) || '';
+      if (!val || !it.pkg) continue;
+      const vk = `${it.pkg}|${val.toUpperCase()}`;
+      if (!valGroups.has(vk)) valGroups.set(vk, { pkg: it.pkg, val, items: [] });
+      valGroups.get(vk).items.push(it);
+    }
+    const consolidateTips = [];
+    for (const vg of valGroups.values()) {
+      const codes = new Set(vg.items.map((x) => x.currentSupplierId).filter(Boolean));
+      if (vg.items.length >= 2 && codes.size >= 2) {
+        consolidateTips.push(`${vg.val} (${vg.pkg}) 拆成了 ${codes.size} 种料号（${Array.from(codes).join(' / ')}），合并为同款基础库编号可减少 SMT 换料费。`);
+      }
+    }
+
     return {
       totalGroups: items.length,
       truncatedGroups: Math.max(0, groups.size - list.length),
@@ -3054,11 +3118,36 @@
       notFoundCount,
       dropInCount,
       reviewAltCount,
+      consolidateTips,
       estFeeSavedNote: dropInCount > 0
         ? `按嘉立创 SMT 换料费参考口径，替换掉这 ${dropInCount} 种扩展库/未入库物料约省 ¥${dropInCount * 20} 换料费（不含芯片差价，实时单价与库存请以立创商城下单页为准）。`
         : '实时单价、库存与最终 SMT 换料费请以嘉立创下单页为准（插件绝不编造价格）。',
       items,
     };
+  }
+
+  function renderBomCsv(bomReport) {
+    const csvEsc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+    const header = ['位号', '数量', '封装', '当前型号', '当前立创编号', '库类别', '状态', '推荐平替编号', '推荐型号', '推荐库类别', '核对说明', '规格书'];
+    const rows = [header.map(csvEsc).join(',')];
+    for (const it of (bomReport.items || [])) {
+      const alt = it.swapCandidate || (it.advisoryAlts && it.advisoryAlts[0]) || null;
+      rows.push([
+        it.designators.join(' '),
+        it.qty,
+        it.pkg,
+        it.displayName,
+        it.currentSupplierId,
+        it.current ? it.current.partClassLabel : '未命中',
+        it.status,
+        alt ? alt.supplierId : '',
+        alt ? alt.mpn : '',
+        alt ? alt.partClassLabel : '',
+        it.note,
+        alt ? (alt.datasheet || '') : (it.current ? (it.current.datasheet || '') : ''),
+      ].map(csvEsc).join(','));
+    }
+    return '\uFEFF' + rows.join('\r\n');
   }
 
   async function applyBomSwapPreview(item, candidate, edaRef) {
@@ -3162,6 +3251,9 @@
     rollbackPreviewFixes,
     commitPreviewFixes,
     normalizePkg,
+    isRealLcscId,
+    extractPassiveValFromDesc,
+    renderBomCsv,
     scanBomCostDown,
     applyBomSwapPreview,
     rollbackBomSwap,

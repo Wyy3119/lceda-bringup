@@ -3,7 +3,7 @@
   "uuid": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d",
   "displayName": "下单前照妖镜 (LCEDA-Bringup)",
   "description": "DRC 通过 ≠ 焊出来能用！专治 AI 画板与手工板焊后翻车的嘉立创原生体检插件：一键对比原生 DRC、标出 Type-C CC/I2C/去耦/高速盲区/跨分割地平面等风险，点击直达画布高亮定位，并导出可分享投板体检卡。",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "publisher": "Wyy3119",
   "engines": {
     "eda": "^2.2.0 || ^3.0.0 || ^4.0.0"

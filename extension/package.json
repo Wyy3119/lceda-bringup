@@ -1,6 +1,6 @@
 {
   "name": "lceda-bringup-mirror",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "private": true,
   "description": "EasyEDA Pro native extension: Pre-fab risk mirror for AI-generated and hand-routed PCBs (zero runtime dependencies).",
   "license": "MIT",
