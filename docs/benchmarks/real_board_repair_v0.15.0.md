@@ -1,5 +1,7 @@
 # 真实开源与 AI 工程「试修」真机闭环评测（`v0.15.0` · 9 块工程）
 
+> **⚠️ `v0.17.0` 勘误与升级说明**：后续在 11 块工程的 `BOM + POUR-02` 联测中发现，`v0.14.0–v0.16.2` 的 `extractBoardFromEda()` 存在两处几何解析 bug（`pcb_PrimitivePoured` 误用 `MIL_TO_MM` 而非 `10 mil`，且 `parsePolygonToRing` `'R'` 矩形误用 `ry + rh` 而非 `ry - rh`），导致 `rs485-3v3`/`aht20-node`/`open-emg` 等板在左下角出现 `1/10` 缩小的假 `POUR-02` 孤岛。两处 bug 已在 **`v0.17.0`** 彻底修复并经 11 块公开工程实机复测（详见 [`real_bom_costdown_v0.17.0.md`](real_bom_costdown_v0.17.0.md)）。本文保留为 `v0.15.0` 历史实测快照。
+
 > 全部测试均在**他人公开开源/AI 生成 `.eprj3` 工程的临时副本**上执行，直接加载发布版 [`extension/iframe/engine.js`](../../extension/iframe/engine.js) 运行于 **嘉立创 EDA 专业版 `V4.1.128` 无头内核**，每块板严格执行：
 >
 > **`修前体检（extractBoardFromEda + buildAuditResult） → applyPreviewFixes() → 修后重读复测 → rollbackPreviewFixes()`**

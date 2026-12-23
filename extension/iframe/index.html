@@ -460,16 +460,16 @@
       let altHtml = '';
       if (it.swapCandidate) {
         const sc = it.swapCandidate;
-        const ds = sc.datasheet ? ` · <a href="${esc(sc.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
+        const ds = sc.datasheet ? ` · <a class="bom-ext-link" href="${esc(sc.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
         altHtml = `<div class="row"><b>推荐直替：</b><span style="color:#059669;font-weight:700">${esc(sc.supplierId)}</span> ${esc(sc.mpn)}（${esc(sc.pkg || it.pkg)} · 基础库${sc.mfr ? ' · ' + esc(sc.mfr) : ''}）${ds}</div>
           <div style="margin-top:6px"><button class="save-btn btn-swap-bom" data-idx="${idx}">⚡ 试换基础库（同封装）</button></div>`;
       } else if (it.advisoryAlts && it.advisoryAlts.length) {
         altHtml = it.advisoryAlts.map((a) => {
-          const ds = a.datasheet ? ` · <a href="${esc(a.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
+          const ds = a.datasheet ? ` · <a class="bom-ext-link" href="${esc(a.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
           return `<div class="row"><b>参考平替：</b>${esc(a.supplierId)} ${esc(a.mpn)}（${esc(a.pkg)} · ${esc(a.partClassLabel)}）${ds}</div>`;
         }).join('');
       }
-      return `<div class="card ${it.status === 'not_found' ? 'P0' : (it.status === 'drop_in_basic' || it.status === 'review_alt' ? 'P1' : 'INFO')}" style="cursor:default">
+      return `<div class="card bom-card ${it.status === 'not_found' ? 'P0' : (it.status === 'drop_in_basic' || it.status === 'review_alt' ? 'P1' : 'INFO')}" data-idx="${idx}">
         <div class="card-hd">
           <span class="badge" style="background:${bg};color:${fg};border:1px solid ${fg}44">${esc(badgeTxt)}</span>
           <span class="rule">${esc(it.pkg || '封装未知')} ×${it.qty}</span>
@@ -479,6 +479,7 @@
         <div class="row"><b>当前料：</b>${esc(curTxt)}</div>
         <div class="row"><b>说明：</b>${esc(it.note)}</div>
         ${altHtml}
+        <div class="loc">📍 点击缩放画布定位 ${esc(it.designators.slice(0, 4).join(', '))}${it.designators.length > 4 ? ' …' : ''}</div>
       </div>`;
     }).join('');
     app.innerHTML = `${barHtml}
@@ -509,8 +510,18 @@
     if (cb) cb.addEventListener('click', async () => { await M.commitPreviewFixes(); pendingBomTx = null; await runBomScan(); });
     const rb = document.getElementById('btnRollbackBom');
     if (rb) rb.addEventListener('click', async () => { await M.rollbackBomSwap(pendingBomTx); pendingBomTx = null; await runBomScan(); });
+    app.querySelectorAll('.bom-ext-link').forEach((a) => {
+      a.addEventListener('click', (ev) => ev.stopPropagation());
+    });
+    app.querySelectorAll('.bom-card').forEach((card) => {
+      card.addEventListener('click', async () => {
+        const it = b.items[Number(card.getAttribute('data-idx'))];
+        if (it && M.focusBomItemOnCanvas) await M.focusBomItemOnCanvas(it, lastBoard);
+      });
+    });
     app.querySelectorAll('.btn-swap-bom').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
         if (pendingBomTx) return;
         const it = b.items[Number(btn.getAttribute('data-idx'))];
         if (!it || !it.swapCandidate) return;

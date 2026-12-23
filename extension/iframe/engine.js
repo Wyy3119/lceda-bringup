@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.16.2';
+  const VERSION = '0.17.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -195,7 +195,7 @@
         // R x y w h [rot]
         if (i + 4 < src.length) {
           const rx = src[i + 1], ry = src[i + 2], rw = src[i + 3], rh = src[i + 4];
-          pts.push([rx * scale, ry * scale], [(rx + rw) * scale, ry * scale], [(rx + rw) * scale, (ry + rh) * scale], [rx * scale, (ry + rh) * scale]);
+          pts.push([rx * scale, ry * scale], [(rx + rw) * scale, ry * scale], [(rx + rw) * scale, (ry - rh) * scale], [rx * scale, (ry - rh) * scale]);
           i += (i + 5 < src.length && typeof src[i + 5] === 'number') ? 6 : 5;
         } else {
           i++;
@@ -1021,7 +1021,7 @@
           fix: `确认手册是否内置电容；若无，请在 ${missingCaps.join('/')} 上各补一颗 C0G/NP0 负载电容到 GND。`,
         });
       }
-      let worstD = 0, worstNet = '';
+      let worstD = 0, worstNet = '', worstMcuPin = null;
       for (const xn of xNets) {
         const xp = (padsByNet.get(xn) || []).filter((p) => (p.designator || p.des) === c.designator);
         const ip = (padsByNet.get(xn) || []).filter((p) => {
@@ -1029,24 +1029,32 @@
           return mc && mc.role === 'ic';
         });
         if (xp.length && ip.length) {
-          let dmin = Infinity;
-          for (const a of xp) for (const b of ip) dmin = Math.min(dmin, dist(a.x, a.y, b.x, b.y));
-          if (dmin < Infinity && dmin > worstD) { worstD = dmin; worstNet = xn; }
+          let dmin = Infinity, bestPin = null;
+          for (const a of xp) for (const b of ip) {
+            const d = dist(a.x, a.y, b.x, b.y);
+            if (d < dmin) { dmin = d; bestPin = b; }
+          }
+          if (dmin < Infinity && dmin > worstD) { worstD = dmin; worstNet = xn; worstMcuPin = bestPin; }
         }
       }
       if (worstD > 8.0) {
+        const mcuDes = worstMcuPin ? (worstMcuPin.designator || worstMcuPin.des || 'MCU') : 'MCU';
+        const mcuLabel = worstMcuPin ? `${mcuDes}.${worstMcuPin.padNum || '?'}` : '主控引脚';
+        const mcuMm = worstMcuPin ? [round2(worstMcuPin.x), round2(worstMcuPin.y)] : null;
         pushFinding({
           ruleId: 'XTAL-01',
           severity: 'P1',
           category: 'clock',
           isHighSpeed: true,
           title: `晶振 ${c.designator} 距主控引脚过远（${worstD.toFixed(1)} mm）`,
-          target: `${c.designator} ↔ ${worstNet}`,
+          target: `${c.designator} ↔ ${mcuLabel} (${worstNet})`,
           nets: [worstNet],
-          targetPids: pidsForDes([c.designator]),
+          targetPids: pidsForDes(worstMcuPin ? [c.designator, mcuDes] : [c.designator]),
           locationMm: [round2(c.x), round2(c.y)],
+          destMm: mcuMm,
+          destLabel: mcuLabel,
           impact: '长时钟线寄生电容与 EMI 偏大，容易起振余量不足或干扰邻近信号。',
-          fix: `把 ${c.designator} 及其负载电容拖近主控引脚（建议 ≤ 5 mm），下方保持完整地平面。`,
+          fix: `把 ${c.designator} 及其负载电容拖近 ${mcuLabel}${mcuMm ? ` (${mcuMm[0]}, ${mcuMm[1]}) mm` : ''}（建议 ≤ 5 mm），下方保持完整地平面。`,
         });
       }
     }
@@ -1179,6 +1187,32 @@
         locationMm: null,
         impact: '不影响上电功能，但焊完测电压时得直接怼细脚芯片，容易手滑表笔短路。',
         fix: `建议为 ${railsWithoutTp.slice(0, 3).join('、')} 预留 1.0~1.5 mm 测试焊盘。`,
+      });
+    }
+
+    // 15. SCH-01: 工程内游离原理图 / 未绑定原理图的 PCB 提醒（只读 Info，不扣分）
+    const sm = board.schematicMeta;
+    if (sm && ((Array.isArray(sm.orphanSchematics) && sm.orphanSchematics.length) || (Array.isArray(sm.unlinkedBoards) && sm.unlinkedBoards.length))) {
+      const orphans = Array.isArray(sm.orphanSchematics) ? sm.orphanSchematics : [];
+      const unlinked = Array.isArray(sm.unlinkedBoards) ? sm.unlinkedBoards : [];
+      const parts = [];
+      if (orphans.length) parts.push(`游离原理图 ${orphans.join('、')}`);
+      if (unlinked.length) parts.push(`未绑定原理图的 PCB ${unlinked.join('、')}`);
+      pushFinding({
+        ruleId: 'SCH-01',
+        severity: 'INFO',
+        category: 'dft',
+        title: `工程存在${parts.join('；')}`,
+        target: parts.join(' / '),
+        nets: [],
+        targetPids: [],
+        locationMm: null,
+        impact: orphans.length
+          ? '若在游离原理图里改电路却同步到了另一张图，嘉立创原生 DRC 会长期卡在「网表错误 / 导入更新」。'
+          : '该 PCB 未关联原理图，无法通过原理图自动同步网表或回标新增去耦电容。',
+        fix: orphans.length
+          ? '确认左侧工程树当前 Board 下真正绑定的 Schematic，把多余/旧版图纸移出或核对后再执行「导入更新」。'
+          : '如为独立测试板可忽略；正式投板前建议关联对应原理图以便网表一致性校验。',
       });
     }
 
@@ -1452,7 +1486,8 @@
       const fills = safeGet(pd, 'getState_PourFills', 'pourFills') || [];
       for (const f of fills) {
         const path = (f && f.path) ? f.path : f;
-        for (const r of parseCopperPolyList(path, MIL_TO_MM)) copperRegions.push({ net, layer, kind: 'poured', rings: r.rings, bbox: r.bbox });
+        // EasyEDA Pro POURED.pourFill[*].path uses 10 mil (0.254 mm) units, matching .epcb2 raw format
+        for (const r of parseCopperPolyList(path, MIL_TO_MM * 10)) copperRegions.push({ net, layer, kind: 'poured', rings: r.rings, bbox: r.bbox });
       }
     }
     if (api.pcb_PrimitiveFill && api.pcb_PrimitiveFill.getAll) {
@@ -1496,6 +1531,26 @@
     const stackupOrder = layers
       .filter((l) => l && l.layerStatus === 1 && (l.type === 'SIGNAL' || l.type === 'PLANE'))
       .map((l) => l.id);
+
+    // Read-only schematic / board binding check (detects loose orphan schematics like Schematic1 vs Board1_1/Schematic1_1)
+    let schematicMeta = null;
+    try {
+      const bds = (api.dmt_Board && api.dmt_Board.getAllBoardsInfo) ? await safe(() => api.dmt_Board.getAllBoardsInfo(), []) : [];
+      const schs = (api.dmt_Schematic && api.dmt_Schematic.getAllSchematicsInfo) ? await safe(() => api.dmt_Schematic.getAllSchematicsInfo(), []) : [];
+      if (Array.isArray(bds) && Array.isArray(schs) && (bds.length || schs.length)) {
+        const linkedSchUuids = new Set();
+        const unlinkedBoards = [];
+        for (const b of bds) {
+          const su = b && b.schematic && b.schematic.uuid;
+          if (su) linkedSchUuids.add(su);
+          else unlinkedBoards.push((b && (b.name || (b.pcb && b.pcb.name))) || 'PCB');
+        }
+        const orphanSchematics = schs
+          .filter((s) => s && s.uuid && !linkedSchUuids.has(s.uuid))
+          .map((s) => s.name || s.uuid.slice(0, 6));
+        schematicMeta = { boardCount: bds.length, schematicCount: schs.length, orphanSchematics, unlinkedBoards };
+      }
+    } catch (_) {}
 
     // Supplement stackup & copper/keepouts from raw .epcb2 via getDocumentSource() when editor APIs miss them
     if (api.sys_FileManager && api.sys_FileManager.getDocumentSource) {
@@ -1547,6 +1602,7 @@
       keepouts,
       outlineBbox,
       stackupOrder,
+      schematicMeta,
       drc,
     };
   }
@@ -1671,6 +1727,41 @@
     if (!api) return;
     try { if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets(); } catch (_) {}
     try { if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected(); } catch (_) {}
+  }
+
+  async function focusBomItemOnCanvas(item, board, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !item) return false;
+    try {
+      if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets();
+      if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected();
+    } catch (_) {}
+    const pids = (item.compIds || []).filter(Boolean);
+    if (pids.length && api.pcb_SelectControl && api.pcb_SelectControl.doSelectPrimitives) {
+      try {
+        await api.pcb_SelectControl.doSelectPrimitives(pids);
+        if (api.dmt_EditorControl && api.dmt_EditorControl.zoomToSelectedPrimitives) {
+          await api.dmt_EditorControl.zoomToSelectedPrimitives();
+        }
+        return true;
+      } catch (_) {}
+    }
+    const desSet = new Set(item.designators || []);
+    const hits = ((board && board.components) || []).filter((c) => desSet.has(c.designator));
+    if (hits.length && api.dmt_EditorControl && api.dmt_EditorControl.zoomToRegion) {
+      try {
+        const xs = hits.map((c) => c.x), ys = hits.map((c) => c.y);
+        const pad = 5 / MIL_TO_MM;
+        await api.dmt_EditorControl.zoomToRegion(
+          Math.min(...xs) / MIL_TO_MM - pad,
+          Math.max(...ys) / MIL_TO_MM + pad,
+          Math.max(...xs) / MIL_TO_MM + pad,
+          Math.min(...ys) / MIL_TO_MM - pad
+        );
+        return true;
+      } catch (_) {}
+    }
+    return false;
   }
 
   function segToSegDist(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) {
@@ -2674,6 +2765,9 @@
           const spots = findSafeSpotsNear(f.locationMm[0], f.locationMm[1], [0.0, 0.6, 1.1, 1.6, 2.2, 2.9], board, 0.42, null, 140);
           const pick = regs.length ? spots.find((s) => regs.some((rg) => pointInRegion(s[0], s[1], rg))) : spots[0];
           if (pick) execSteps.push(`// POUR-02 ${f.target}: 岛内 GND 缝合孔 @ (${pick[0]}, ${pick[1]}) mm\nawait withDrcGuard('POUR-02 ${f.target}', () => eda.pcb_PrimitiveVia.create('GND', ${(pick[0] / MIL_TO_MM).toFixed(2)}, ${(pick[1] / MIL_TO_MM).toFixed(2)}, ${(0.30 / MIL_TO_MM).toFixed(2)}, ${(0.55 / MIL_TO_MM).toFixed(2)}), (v) => eda.pcb_PrimitiveVia.delete([v.getState_PrimitiveId()]));`);
+        } else if (board && f.ruleId === 'XTAL-01' && f.destMm) {
+          const spots = findSafeSpotsNear(f.destMm[0], f.destMm[1], [2.2, 3.0, 3.8, 4.6], board, 1.5, null, 3);
+          execSteps.push(`// XTAL-01 ${f.target}: 建议把晶振及负载电容移至 ${f.destLabel || 'MCU'} (${f.destMm[0]}, ${f.destMm[1]}) mm 旁 ${spots.length ? spots.map((s) => `(${s[0]},${s[1]})`).join(' / ') + ' mm 附近' : '空位'}（人工复核时钟包地与负载电容对称）`);
         }
       });
     }
@@ -2836,9 +2930,55 @@
     { re: /^SN65HVD230/i, alts: ['SIT65HVD230'], note: '3.3V CAN 收发器平替：核对 SOP-8 引脚与低功耗/斜率控制模式' },
     { re: /^STM32F103C8T6/i, alts: ['GD32F103C8T6', 'APM32F103CBT6'], crossPkg: true, note: '国产 Cortex-M3 替代候选：虽多为 LQFP-48，但主频/ADC/Flash/调试兼容性需固件实测，不可盲换' },
     { re: /^CH340G/i, alts: ['CH340C'], crossPkg: true, note: '内置时钟免晶振：可省 1 颗 12MHz 晶振 + 2 颗 22pF 电容（注意第 9 脚 XI 改为悬空/核对引脚定义）' },
-    { re: /^(LM393|LM358|LM324|LM2904|NE5532|TL072|TL082)/i, alts: ['LM393DR2G', 'LM358', 'LM324'], note: '优先核验同封装基础库运放/比较器（确认供电范围、输入共模与输出类型）' },
+    // 严格按功能区分比较器与运放（绝不把开漏比较器 LM393 当成运放 TL072/LM358/LM324 替换！）
+    { re: /^LM393/i, alts: ['LM393DR2G', 'LM393'], note: '双路开漏电压比较器：核对同封装（SOP-8）、供电范围与输出上拉电阻' },
+    { re: /^(LM358|LM2904)/i, alts: ['LM358DR2G', 'LM358'], note: '双路通用 BJT 运放：核对同封装（SOP-8）、共模范围与压摆率（不可用比较器替代）' },
+    { re: /^LM324/i, alts: ['LM324DR', 'LM324'], note: '四路通用 BJT 运放：核对同封装（SOP-14）、供电范围与负载能力' },
+    { re: /^(TL072|TL082)/i, alts: ['TL072CDR', 'TL082CDR'], crossPkg: true, note: '双路 JFET 高阻运放：不可盲换 BJT 运放 LM358 或比较器 LM393；请核对输入偏置电流、噪声与压摆率' },
+    { re: /^NE5532/i, alts: ['NE5532DR', 'NE5532'], crossPkg: true, note: '双路低噪声音频运放：仅建议同系比价，不可盲换普通运放或比较器' },
     { re: /^LM2596/i, alts: ['LM2596S-5.0', 'XL1509-5.0E1'], note: '降压 DCDC 核验基础库同封装版本；跨型号需复核频率与电感/续流管' },
   ];
+
+  // 经嘉立创 V4.1.128 系统库实机核验的常用阻容/LED 基础库编号（运行时仍逐颗实时复查 partClass=basic 与封装一致，绝不盲推！）
+  const VERIFIED_BASIC_PASSIVES = {
+    '0402|100NF': 'C1525', '0603|100NF': 'C14663', '0805|100NF': 'C49678',
+    '0402|1NF': 'C1523', '0603|1NF': 'C1588', '0402|10NF': 'C15195',
+    '0603|470PF': 'C1620', '0603|47NF': 'C1622', '0603|470NF': 'C1623',
+    '0603|1UF': 'C15849', '0603|10UF': 'C19702', '0805|10UF': 'C15850',
+    '0603|20PF': 'C1648', '0603|22PF': 'C1653',
+    '0402|0R': 'C17168', '0603|0R': 'C21189',
+    '0402|10R': 'C25077', '0805|10R': 'C17415', '0402|22R': 'C25092',
+    '0603|33R': 'C23140', '0402|100R': 'C25076', '0603|100R': 'C22775',
+    '0402|200R': 'C25087', '0402|220R': 'C25091', '0603|330R': 'C23138',
+    '0402|470R': 'C25117', '0805|470R': 'C17710',
+    '0402|1K': 'C11702', '0805|1K': 'C17513', '0402|2.2K': 'C25879',
+    '0402|4.7K': 'C25900', '0603|4.7K': 'C23162', '0805|4.7K': 'C17673',
+    '0603|4.99K': 'C23046', '0402|5.1K': 'C25905', '0603|5.1K': 'C23186',
+    '0402|10K': 'C25744', '0603|10K': 'C25804', '0805|10K': 'C17414', '1206|10K': 'C17902',
+    '0805|68K': 'C17801', '0402|100K': 'C25741', '0603|100K': 'C25803',
+    '0603|120K': 'C25808', '0402|200K': 'C25764',
+    '0603|LED_R': 'C2286', '0603|LED_W': 'C2290', '0805|LED_Y': 'C2296', '0805|LED_G': 'C2297',
+  };
+
+  function normalizePassiveVal(raw) {
+    let s = String(raw || '').trim().toUpperCase().replace(/\s+/g, '').replace(/OHMS?|Ω/g, 'R');
+    if (!s) return '';
+    if (/^0(?:\.0+)?R?$/.test(s)) return '0R';
+    let m = s.match(/^(\d+(?:\.\d+)?)([KMG])R?$/);
+    if (m) return `${parseFloat(m[1])}${m[2]}`;
+    m = s.match(/^(\d+(?:\.\d+)?)R$/);
+    if (m) return `${parseFloat(m[1])}R`;
+    m = s.match(/^(\d+(?:\.\d+)?)(PF|NF|UF|ΜF|μF)$/);
+    if (m) {
+      const unit = m[2].replace('ΜF', 'UF').replace('μF', 'UF');
+      const v = parseFloat(m[1]);
+      if (unit === 'UF' && Math.abs(v - 0.1) < 1e-6) return '100NF';
+      if (unit === 'UF' && Math.abs(v - 0.01) < 1e-6) return '10NF';
+      if (unit === 'UF' && Math.abs(v - 0.001) < 1e-6) return '1NF';
+      return `${v}${unit}`;
+    }
+    return '';
+  }
 
   function normalizePkg(fp) {
     const s = String(fp || '').toUpperCase().replace(/\s+/g, '');
@@ -2921,6 +3061,8 @@
     const comps = ((board && board.components) || []).filter((c) => {
       const des = String(c.designator || '').trim();
       if (!des || /^(MH|H|MNT|FID|TP|HOLE|MARK)\d*$/i.test(des)) return false;
+      const fp = String(c.footprint || '').trim();
+      if (/QRCODE|QR[-_]?CODE|LOGO|FIDUCIAL|MOUNT.?HOLE|NPTH|TEST.?POINT/i.test(fp)) return false;
       return true;
     });
     const groups = new Map();
@@ -2951,30 +3093,42 @@
     const items = [];
     let basicCount = 0, extendedCount = 0, notFoundCount = 0, dropInCount = 0, reviewAltCount = 0;
 
+    const lookupCache = new Map();
     const lookupByC = async (code) => {
-      if (!/^C\d+$/i.test(code)) return null;
+      const key = String(code || '').trim().toUpperCase();
+      if (!/^C\d+$/.test(key)) return null;
+      if (lookupCache.has(key)) return lookupCache.get(key);
+      let found = null;
       try {
         if (api.lib_Device.searchByProperties) {
-          const r = await api.lib_Device.searchByProperties({ supplierId: code }, undefined, undefined, undefined, 2, 1);
-          if (Array.isArray(r) && r.length) return devMeta(r[0]);
+          const r = await api.lib_Device.searchByProperties({ supplierId: key }, undefined, undefined, undefined, 2, 1);
+          if (Array.isArray(r) && r.length) found = devMeta(r[0]);
         }
       } catch (_) {}
-      try {
-        if (api.lib_Device.getByLcscIds) {
-          const r = await api.lib_Device.getByLcscIds(code);
-          const first = Array.isArray(r) ? r[0] : (r && typeof r === 'object' ? (r[code] || Object.values(r)[0]) : null);
-          if (first) return devMeta(first);
-        }
-      } catch (_) {}
-      return null;
+      if (!found) {
+        try {
+          if (api.lib_Device.getByLcscIds) {
+            const r = await api.lib_Device.getByLcscIds(key);
+            const first = Array.isArray(r) ? r[0] : (r && typeof r === 'object' ? (r[key] || Object.values(r)[0]) : null);
+            if (first) found = devMeta(first);
+          }
+        } catch (_) {}
+      }
+      lookupCache.set(key, found);
+      return found;
     };
 
+    const searchCache = new Map();
     const searchDevs = async (kw, pageSize) => {
       if (!kw || !api.lib_Device.search) return [];
+      const ck = `${kw}|${pageSize || 8}`;
+      if (searchCache.has(ck)) return searchCache.get(ck);
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const r = await api.lib_Device.search(kw, undefined, undefined, undefined, pageSize || 8, 1);
-          return Array.isArray(r) ? r.map(devMeta).filter(Boolean) : [];
+          const out = Array.isArray(r) ? r.map(devMeta).filter(Boolean) : [];
+          searchCache.set(ck, out);
+          return out;
         } catch (e) {
           if (attempt === 0 && /DOCUMENT_NOT_READY|尚未初始化/i.test(String(e && (e.code || e.message) || e))) {
             await new Promise((res) => setTimeout(res, 1500));
@@ -3015,31 +3169,55 @@
         const descVal = cur ? extractPassiveValFromDesc(cur.description) : '';
         const isLed = g.role === 'led' || /^LED\d*/i.test(g.designators[0] || '') || /发光二极管/i.test(cur ? cur.description : '');
         const isPptc = /^F\d+/i.test(g.designators[0] || '') || /自恢复保险丝|PPTC/i.test(`${g.mpn} ${g.name} ${cur ? cur.description : ''}`);
-        if (g.role === 'resistor' || g.role === 'capacitor') {
-          const val = g.value || descVal || (cur && cur.value) || g.name;
-          if (val && g.pkg) searchTerms.push(`${val} ${g.pkg}`);
-        } else if (isLed && g.pkg) {
-          const [colCn, colPat] = extractLedColor(`${g.mpn} ${g.name} ${cur ? cur.description : ''}`);
-          colorRe = colPat;
-          if (colCn) searchTerms.push(`LED ${g.pkg} ${colCn}`);
-          searchTerms.push(`KT-${g.pkg}${colCn === '绿' ? 'G' : (colCn === '红' ? 'R' : (colCn === '蓝' ? 'B' : ''))}`);
-        } else if (catHit && !catHit.crossPkg) {
-          for (const a of catHit.alts) searchTerms.push(a);
-        } else if (g.mpn || (cur && cur.mpn)) {
-          searchTerms.push(g.mpn || cur.mpn);
+        const normPkg = g.pkg || (cur && cur.pkg) || '';
+        // 0. 常用阻容/LED 优先查已核验基础库直替索引，并实时向系统库二次核验确认仍为 Basic Part + 同封装！
+        if ((g.role === 'resistor' || g.role === 'capacitor') && normPkg) {
+          const pVal = normalizePassiveVal(descVal || (cur && cur.value) || g.value || g.name);
+          const knownId = pVal ? VERIFIED_BASIC_PASSIVES[`${normPkg}|${pVal}`] : null;
+          if (knownId && (!cur || knownId !== cur.supplierId)) {
+            const live = await lookupByC(knownId);
+            if (live && live.partClass === 'basic' && isRealLcscId(live.supplierId) && live.pkg === normPkg) {
+              swapCand = live;
+            }
+          }
+        } else if (isLed && normPkg) {
+          const [colCn] = extractLedColor(`${g.mpn} ${g.name} ${cur ? cur.description : ''}`);
+          const colKey = colCn === '红' ? 'LED_R' : (colCn === '绿' ? 'LED_G' : (colCn === '蓝' ? 'LED_B' : (colCn === '黄' ? 'LED_Y' : (colCn === '白' ? 'LED_W' : ''))));
+          const knownId = colKey ? VERIFIED_BASIC_PASSIVES[`${normPkg}|${colKey}`] : null;
+          if (knownId && (!cur || knownId !== cur.supplierId)) {
+            const live = await lookupByC(knownId);
+            if (live && live.partClass === 'basic' && isRealLcscId(live.supplierId) && live.pkg === normPkg) {
+              swapCand = live;
+            }
+          }
         }
-        for (const term of searchTerms.slice(0, 2)) {
-          const cands = await searchDevs(term, 12);
-          const pick = cands.find((d) =>
-            d.partClass === 'basic' &&
-            isRealLcscId(d.supplierId) &&
-            (!cur || d.supplierId !== cur.supplierId) &&
-            (!g.pkg || d.pkg === g.pkg) &&
-            (!colorRe || colorRe.test(`${d.name} ${d.mpn} ${d.description}`))
-          );
-          if (pick) {
-            swapCand = pick;
-            break;
+        if (!swapCand) {
+          if (g.role === 'resistor' || g.role === 'capacitor') {
+            const val = g.value || descVal || (cur && cur.value) || g.name;
+            if (val && normPkg) searchTerms.push(`${val} ${normPkg}`);
+          } else if (isLed && normPkg) {
+            const [colCn, colPat] = extractLedColor(`${g.mpn} ${g.name} ${cur ? cur.description : ''}`);
+            colorRe = colPat;
+            if (colCn) searchTerms.push(`LED ${normPkg} ${colCn}`);
+            searchTerms.push(`KT-${normPkg}${colCn === '绿' ? 'G' : (colCn === '红' ? 'R' : (colCn === '蓝' ? 'B' : ''))}`);
+          } else if (catHit && !catHit.crossPkg) {
+            for (const a of catHit.alts) searchTerms.push(a);
+          } else if (g.mpn || (cur && cur.mpn)) {
+            searchTerms.push(g.mpn || cur.mpn);
+          }
+          for (const term of searchTerms.slice(0, 2)) {
+            const cands = await searchDevs(term, 12);
+            const pick = cands.find((d) =>
+              d.partClass === 'basic' &&
+              isRealLcscId(d.supplierId) &&
+              (!cur || d.supplierId !== cur.supplierId) &&
+              (!normPkg || d.pkg === normPkg) &&
+              (!colorRe || colorRe.test(`${d.name} ${d.mpn} ${d.description}`))
+            );
+            if (pick) {
+              swapCand = pick;
+              break;
+            }
           }
         }
         // 2. 再查跨系列/跨封装平替建议（同样排除 C99* 社区伪编号，只展示绝不盲换）
@@ -3235,6 +3413,7 @@
     buildAuditResult,
     extractBoardFromEda,
     focusFindingOnCanvas,
+    focusBomItemOnCanvas,
     clearCanvasFocus,
     renderMarkdownReport,
     renderAiFixPrompt,
@@ -3251,6 +3430,7 @@
     rollbackPreviewFixes,
     commitPreviewFixes,
     normalizePkg,
+    normalizePassiveVal,
     isRealLcscId,
     extractPassiveValFromDesc,
     renderBomCsv,

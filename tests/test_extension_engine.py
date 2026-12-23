@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.16.2.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.17.0.eext"
 
 
 def _find_node() -> str | None:
@@ -662,6 +662,101 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.ok(v162Rep.consolidateTips.length === 1 && v162Rep.consolidateTips[0].includes('10kΩ'), 'must flag duplicate 10k 0603 BOM consolidation');
   const csv = M.renderBomCsv(v162Rep);
   assert.ok(csv.startsWith('\uFEFF') && csv.includes('C72043') && csv.includes('推荐平替编号'), 'CSV must have UTF-8 BOM and columns');
+
+  // 16. v0.17.0: R-polygon Y-direction, poured 10-mil scale, TL072!=LM393, Basic passive lookup, QRCODE skip, SCH-01, XTAL-01 destMm, BOM focus
+  const rRing = M.parsePolygonToRing(['R', 0, 1437.01, 1811.02, 1437.01], M.MIL_TO_MM);
+  const rYs = rRing.map(pt => pt[1]);
+  assert.ok(Math.abs(Math.min(...rYs) - 0) < 0.05 && Math.abs(Math.max(...rYs) - 36.5) < 0.05, 'R polygon must span [y-h, y], got ' + JSON.stringify(rYs));
+
+  const pouredEda = {
+    dmt_Pcb: { getCurrentPcbInfo: async () => ({ name: 'P10' }) },
+    dmt_Board: { getAllBoardsInfo: async () => [{ name: 'Board1_1', schematic: { uuid: 'sch_ok' }, pcb: { uuid: 'pcb_1' } }] },
+    dmt_Schematic: { getAllSchematicsInfo: async () => [{ uuid: 'sch_ok', name: 'Schematic1_1' }, { uuid: 'sch_loose', name: 'Schematic1' }] },
+    pcb_PrimitiveComponent: { getAll: async () => [] },
+    pcb_PrimitivePad: { getAll: async () => [] },
+    pcb_PrimitiveLine: { getAll: async () => [] },
+    pcb_PrimitiveArc: { getAll: async () => [] },
+    pcb_PrimitiveVia: { getAll: async () => [{ getState_PrimitiveId: () => 'gv1', getState_Net: () => 'GND', getState_X: () => 500, getState_Y: () => 500, getState_Diameter: () => 24, getState_HoleDiameter: () => 12 }] },
+    pcb_PrimitivePour: { getAll: async () => [{ getState_PrimitiveId: () => 'pr1', getState_Net: () => 'GND', getState_Layer: () => 1, getState_ComplexPolygon: () => null }] },
+    pcb_PrimitivePoured: { getAll: async () => [{ getState_PourPrimitiveId: () => 'pr1', getState_Layer: () => 1, getState_PourFills: () => [{ path: [0, 0, 'L', 100, 0, 100, 100, 0, 100] }] }] },
+    pcb_PrimitivePolyline: { getAll: async () => [] },
+    pcb_Layer: { getAllLayers: async () => [{ id: 1, layerStatus: 1, type: 'SIGNAL' }, { id: 2, layerStatus: 1, type: 'SIGNAL' }] },
+    sys_FileManager: { getDocumentSource: async () => '' },
+  };
+  const b10 = await M.extractBoardFromEda(pouredEda, false);
+  const pouredReg = b10.copperRegions.find(r => r.kind === 'poured');
+  assert.ok(pouredReg && Math.abs(pouredReg.bbox[2] - 25.4) < 0.05, 'POURED.pourFill must scale by 10 mil (0.254 mm), got ' + (pouredReg && pouredReg.bbox[2]));
+  const schRes = M.buildAuditResult(b10);
+  const sch01 = schRes.findings.find(f => f.ruleId === 'SCH-01');
+  assert.ok(sch01 && sch01.severity === 'INFO' && sch01.title.includes('Schematic1'), 'must warn loose orphan Schematic1 without score penalty');
+  assert.strictEqual(schRes.score, 100);
+
+  // TL072 must NOT recommend LM393DR2G; 100nF 0402 MUST hit verified live Basic Part C1525; QRCODE skipped
+  const v170BomEda = {
+    lib_Device: {
+      searchByProperties: async ({ supplierId }) => {
+        if (supplierId === 'C67473') return [{ uuid: 'op', name: 'TL072CDR', manufacturerId: 'TL072CDR', footprintName: 'SOP-8', otherProperty: { 'Supplier Part': 'C67473', 'JLCPCB Part Class': 'Extended Part' } }];
+        if (supplierId === 'C5137468') return [{ uuid: 'c_ext', name: '100nF', footprintName: '0402', description: '容值:100nF;精度:±10%;额定电压:16V;温度系数:X7R;', otherProperty: { 'Supplier Part': 'C5137468', 'JLCPCB Part Class': 'Extended Part' } }];
+        if (supplierId === 'C1525') return [{ uuid: 'c_bas', name: 'CL05B104KO5NNNC', manufacturerId: 'CL05B104KO5NNNC', footprintName: '0402', description: '容值:100nF;精度:±10%;额定电压:16V;温度系数:X7R;', otherProperty: { 'Supplier Part': 'C1525', 'JLCPCB Part Class': 'Basic Part' } }];
+        return [];
+      },
+      search: async (kw) => {
+        if (/LM393/i.test(kw)) return [{ uuid: 'cmp', name: 'LM393DR2G', manufacturerId: 'LM393DR2G', footprintName: 'SOP-8', otherProperty: { 'Supplier Part': 'C7955', 'JLCPCB Part Class': 'Basic Part' } }];
+        return [];
+      },
+    },
+  };
+  const v170Rep = await M.scanBomCostDown({
+    components: [
+      { id: 'u41', designator: 'U41', name: 'TL072CDR', mpn: 'TL072CDR', supplierId: 'C67473', footprint: 'SOP-8', role: 'ic' },
+      { id: 'c9', designator: 'C9', name: '100nF', supplierId: 'C5137468', footprint: 'C0402', role: 'capacitor' },
+      { id: 'qr', designator: 'U6', name: 'U6', footprint: 'JLC-QRCODE-5X5', role: 'ic' },
+    ],
+  }, v170BomEda);
+  const tlItem = v170Rep.items.find(i => i.displayName === 'TL072CDR');
+  assert.ok(tlItem && (!tlItem.swapCandidate || tlItem.swapCandidate.supplierId !== 'C7955'), 'TL072CDR op-amp must NEVER swap to LM393 comparator');
+  const c9Item = v170Rep.items.find(i => i.currentSupplierId === 'C5137468');
+  assert.strictEqual(c9Item.status, 'drop_in_basic');
+  assert.strictEqual(c9Item.swapCandidate.supplierId, 'C1525', '100nF 0402 Extended must hit live-verified Basic Part C1525');
+  assert.strictEqual(v170Rep.notFoundCount, 0, 'JLC-QRCODE-5X5 virtual footprint must be skipped');
+
+  assert.strictEqual(M.normalizePassiveVal('0.1uF'), '100NF');
+  assert.strictEqual(M.normalizePassiveVal('10kΩ'), '10K');
+  assert.strictEqual(M.normalizePassiveVal('0Ω'), '0R');
+
+  const xtalBoard = {
+    name: 'xtal_b',
+    components: [
+      { id: 'u1', designator: 'U1', name: 'STM32', role: 'ic', x: 10, y: 10 },
+      { id: 'y1', designator: 'Y1', name: '8MHz', role: 'crystal', x: 22, y: 10 },
+      { id: 'c1', designator: 'C1', name: '20pF', role: 'capacitor', x: 23, y: 10 },
+      { id: 'c2', designator: 'C2', name: '20pF', role: 'capacitor', x: 23, y: 11 },
+    ],
+    pads: [
+      { id: 'p1', designator: 'U1', padNum: '5', net: 'OSC_IN', x: 10, y: 10, layer: 1 },
+      { id: 'p2', designator: 'U1', padNum: '6', net: 'OSC_OUT', x: 10, y: 10.5, layer: 1 },
+      { id: 'p3', designator: 'Y1', padNum: '1', net: 'OSC_IN', x: 22, y: 10, layer: 1 },
+      { id: 'p4', designator: 'Y1', padNum: '2', net: 'OSC_OUT', x: 22, y: 10.5, layer: 1 },
+      { id: 'p5', designator: 'C1', padNum: '1', net: 'OSC_IN', x: 23, y: 10, layer: 1 },
+      { id: 'p6', designator: 'C1', padNum: '2', net: 'GND', x: 23.5, y: 10, layer: 1 },
+      { id: 'p7', designator: 'C2', padNum: '1', net: 'OSC_OUT', x: 23, y: 11, layer: 1 },
+      { id: 'p8', designator: 'C2', padNum: '2', net: 'GND', x: 23.5, y: 11, layer: 1 },
+    ],
+    traces: [], vias: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 40, 30], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+  };
+  const xtalRes = M.buildAuditResult(xtalBoard);
+  const xtalFar = xtalRes.findings.find(f => f.ruleId === 'XTAL-01' && f.destMm);
+  assert.ok(xtalFar && xtalFar.destLabel === 'U1.5' && xtalFar.destMm[0] === 10, 'XTAL-01 must record exact MCU pin destMm/destLabel');
+  assert.ok(M.renderAiFixPrompt(xtalRes, xtalBoard).includes('U1.5'), 'AI prompt must include XTAL-01 MCU pin guidance');
+
+  let bomSelected = null, bomZoomed = false;
+  const focusOk = await M.focusBomItemOnCanvas({ compIds: ['u41'], designators: ['U41'] }, null, {
+    pcb_SelectControl: { clearSelected: async () => {}, doSelectPrimitives: async (ids) => { bomSelected = ids; } },
+    dmt_EditorControl: { zoomToSelectedPrimitives: async () => { bomZoomed = true; } },
+  });
+  assert.strictEqual(focusOk, true);
+  assert.deepStrictEqual(bomSelected, ['u41']);
+  assert.strictEqual(bomZoomed, true);
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
