@@ -47,16 +47,17 @@
   .brand { display: flex; flex-direction: column; }
   .brand strong { font-size: 15px; letter-spacing: -0.01em; }
   .brand span { font-size: 11px; color: var(--muted); }
-  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .actions { display: flex; gap: 5px; flex-wrap: nowrap; }
   button {
     appearance: none;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
-    padding: 6px 10px;
-    border-radius: 8px;
-    font-size: 12px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-size: 11px;
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
     transition: 0.12s ease;
   }
@@ -171,10 +172,10 @@
     </div>
     <div class="actions">
       <button class="primary" id="btnScan">重新体检</button>
-      <button id="btnAiFix" title="生成结构化提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">复制 AI 修复</button>
+      <button id="btnAiFix" title="生成结构化提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">AI 修复</button>
       <button id="btnClear">清高亮</button>
-      <button id="btnCard">体检卡 PNG</button>
-      <button id="btnMd">报告 MD</button>
+      <button id="btnCard">体检卡</button>
+      <button id="btnMd">报告</button>
     </div>
   </div>
 

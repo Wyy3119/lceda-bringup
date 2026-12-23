@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.10.0';
+  const VERSION = '0.10.1';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -1538,7 +1538,9 @@
       if (api.pcb_Net && api.pcb_Net.unhighlightAllNets) await api.pcb_Net.unhighlightAllNets();
       if (api.pcb_SelectControl && api.pcb_SelectControl.clearSelected) await api.pcb_SelectControl.clearSelected();
     } catch (_) {}
+    const skipGndHighlight = finding.ruleId === 'POUR-02';
     for (const net of (finding.nets || []).slice(0, 4)) {
+      if (skipGndHighlight && isGndNet(net)) continue;
       try {
         if (api.pcb_Net && api.pcb_Net.highlightNet) await api.pcb_Net.highlightNet(net);
       } catch (_) {}
@@ -1550,6 +1552,14 @@
         if (api.dmt_EditorControl && api.dmt_EditorControl.zoomToSelectedPrimitives) {
           await api.dmt_EditorControl.zoomToSelectedPrimitives();
         }
+        return true;
+      } catch (_) {}
+    }
+    if (finding.locationMm && api.dmt_EditorControl && api.dmt_EditorControl.zoomToRegion) {
+      try {
+        const [x, y] = finding.locationMm;
+        const pad = 6 / MIL_TO_MM;
+        await api.dmt_EditorControl.zoomToRegion(x / MIL_TO_MM - pad, y / MIL_TO_MM + pad, x / MIL_TO_MM + pad, y / MIL_TO_MM - pad);
         return true;
       } catch (_) {}
     }
@@ -1696,10 +1706,12 @@
         ctx.fill(); ctx.stroke();
         ctx.fillStyle = isP0 ? '#DC2626' : '#D97706';
         ctx.font = 'bold 19px "Microsoft YaHei", sans-serif';
-        ctx.fillText(`[${f.severity}] ${f.ruleId}`, 78, y + 37);
+        const badgeText = `[${f.severity}] ${f.ruleId}`;
+        ctx.fillText(badgeText, 78, y + 37);
+        const titleX = Math.max(216, 78 + Math.ceil(ctx.measureText(badgeText).width) + 20);
         ctx.fillStyle = '#0F172A';
         ctx.font = 'bold 20px "Microsoft YaHei", sans-serif';
-        ctx.fillText(f.title.slice(0, 40), 210, y + 37);
+        ctx.fillText(f.title.slice(0, 38), titleX, y + 37);
         y += 69;
       }
     }
