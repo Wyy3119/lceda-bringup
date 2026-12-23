@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.19.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.20.0.eext"
 
 
 def _find_node() -> str | None:
@@ -537,32 +537,7 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   await M.rollbackPreviewFixes(txDiff, diffEda);
   assert.strictEqual(diffLines.size, 2, 'rollback must restore exact 2 original diff lines');
 
-  const addedComps = new Map();
-  const capEda = Object.assign({}, mockEda, {
-    pcb_PrimitiveComponent: Object.assign({}, mockEda.pcb_PrimitiveComponent, {
-      getAll: async () => [{ getState_Designator: () => 'C1', getState_Name: () => '100nF', getState_Component: () => ({ libraryUuid: 'lib1', uuid: { uuid: 'dev1', name: '100nF' } }) }],
-      create: async (ref, layer, x, y, rot) => {
-        assert.strictEqual(typeof ref.uuid, 'string', 'cloned component uuid must be unwrapped string');
-        const id = 'nc_1'; addedComps.set(id, { ref, layer, x, y, rot });
-        return { getState_PrimitiveId: () => id, getState_Designator: () => 'C99' };
-      },
-      delete: async (ids) => { for (const id of ids) addedComps.delete(id); return true; },
-      getAllPinsByPrimitiveId: async () => [
-        { getState_PrimitiveId: () => 'np1', getState_X: () => 58 / M.MIL_TO_MM, getState_Y: () => 24 / M.MIL_TO_MM },
-        { getState_PrimitiveId: () => 'np2', getState_X: () => 59 / M.MIL_TO_MM, getState_Y: () => 24 / M.MIL_TO_MM },
-      ],
-    }),
-    pcb_PrimitivePad: { modify: async () => true },
-    pcb_PrimitiveLine: { create: async () => ({ getState_PrimitiveId: () => 'cl_1' }), delete: async () => true },
-    pcb_Drc: { check: async () => [{ name: 'Netlist Error', count: 1 }] },
-  });
-  const shFind15 = M.buildAuditResult(sharedBoard).findings.find(f => f.ruleId === 'HS-03');
-  const txCap = await M.placeDecouplingCapPreview(shFind15, sharedBoard, capEda);
-  assert.strictEqual(txCap.createdCompIds.length, 1, 'placeDecouplingCapPreview must place real 100nF cap');
-  assert.strictEqual(addedComps.size, 1);
-  const rbCap = await M.rollbackPreviewFixes(txCap, capEda);
-  assert.strictEqual(rbCap.deletedComps, 1, 'rollback must delete placed 100nF cap');
-  assert.strictEqual(addedComps.size, 0);
+  // (v0.20.0: removed experimental placeDecouplingCapPreview UI/API per user feedback; kept HS-03 move/DFM guards)
 
   // 14. v0.16.0: BOM cost-down (Basic vs Extended vs Missing, strict same-pkg swap, cross-pkg advisory & full rollback)
   assert.strictEqual(M.normalizePkg('C0603'), '0603');
@@ -831,33 +806,7 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.strictEqual(M.isViaSpotDfmClean(15, 15, capBoard, [], 0.25, 0.30, 0.55), true, 'clear open via spot must pass');
   const blks = M.findNearbyBlockers(10, 10, 3.0, capBoard);
   assert.ok(blks.includes('L1:IN4') && blks.includes('BZ1'), 'must report exact blocking net and component, got: ' + blks);
-  // Refuse hard-inserting cap when route is completely jammed by obstacles
-  const jammedRes = await M.placeDecouplingCapPreview(
-    { destMm: [10, 10], destLayer: 1, nets: ['+5V'], destLabel: 'U3.9' },
-    {
-      outlineBbox: [0, 0, 20, 20],
-      pads: [{ id: 'u3p', designator: 'U3', padNum: '9', net: '+5V', x: 10, y: 10, w: 0.8, h: 0.8, layer: 1, hole: 0 }],
-      vias: [],
-      traces: [
-        { id: 't1', net: 'SIG_A', layer: 1, x1: 0, y1: 11.2, x2: 20, y2: 11.2, w: 0.3 },
-        { id: 't2', net: 'SIG_B', layer: 1, x1: 0, y1: 8.8, x2: 20, y2: 8.8, w: 0.3 },
-        { id: 't3', net: 'SIG_C', layer: 1, x1: 8.8, y1: 0, x2: 8.8, y2: 20, w: 0.3 },
-        { id: 't4', net: 'SIG_D', layer: 1, x1: 11.2, y1: 0, x2: 11.2, y2: 20, w: 0.3 },
-        { id: 't5', net: 'SIG_E', layer: 2, x1: 0, y1: 11.2, x2: 20, y2: 11.2, w: 0.3 },
-        { id: 't6', net: 'SIG_F', layer: 2, x1: 0, y1: 8.8, x2: 20, y2: 8.8, w: 0.3 },
-        { id: 't7', net: 'SIG_G', layer: 2, x1: 8.8, y1: 0, x2: 8.8, y2: 20, w: 0.3 },
-        { id: 't8', net: 'SIG_H', layer: 2, x1: 11.2, y1: 0, x2: 11.2, y2: 20, w: 0.3 },
-      ],
-      components: [],
-    },
-    {
-      pcb_PrimitiveComponent: { getAll: async () => [{ getState_Designator: () => 'C1', getState_Name: () => '100nF', getState_Component: () => ({ libraryUuid: 'lib1', uuid: 'u1' }) }], create: async () => { throw new Error('MUST_NOT_CREATE_WHEN_JAMMED'); } },
-      pcb_PrimitivePad: { modify: async () => true },
-      pcb_Drc: { check: async () => true },
-    }
-  );
-  assert.strictEqual(jammedRes.createdCompIds.length, 0, 'must refuse force-inserting when no clean route/via exists');
-  assert.ok(jammedRes.skipped.some(s => s.includes('拒绝硬塞') && s.includes('SIG_A')), 'must explain refusal with exact blocking nets');
+  assert.strictEqual(M.placeDecouplingCapPreview, undefined, 'experimental cap-add API must be removed');
   // DFM-02 catches same-net via touching SMD pad & stacked vias (zero score penalty)
   const dfmRes = M.buildAuditResult({
     name: 'dfm_test',
