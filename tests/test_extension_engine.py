@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.21.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.22.0.eext"
 
 
 def _find_node() -> str | None:
@@ -873,6 +873,92 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   });
   assert.strictEqual(pNet, '+3V3');
   assert.deepStrictEqual(pSel, ['p_tp1']);
+
+  // 20. v0.22.0: reading evaluator, GND flood guard, Stage 2 focus, BOM EIA/batch swap, Markdown progress & POUR-02 net
+  assert.strictEqual(M.normalizePassiveVal('4K7'), '4.7K');
+  assert.strictEqual(M.normalizePassiveVal('5R1'), '5.1R');
+  assert.strictEqual(M.normalizePassiveVal('0.47uF'), '470NF');
+  assert.strictEqual(M.normalizePassiveVal('0.047uF'), '47NF');
+  const s0Step = plan.stage0.find(s => s.net === '+3V3');
+  const s1Step = plan.stage1.find(s => s.net === '+3V3');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, '12Ω').status, 'FAIL');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, '50mΩ').status, 'FAIL');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, '450Ω').status, 'PASS');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, '1.2k').status, 'PASS');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, '2Mohm').status, 'PASS');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, 'OL').status, 'PASS');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, '蜂鸣长鸣').status, 'FAIL');
+  assert.strictEqual(M.evaluateProbeReading(s0Step, '不响').status, 'PASS');
+  assert.strictEqual(M.evaluateProbeReading(s1Step, '3.31V').status, 'PASS');
+  assert.strictEqual(M.evaluateProbeReading(s1Step, '3300mV').status, 'PASS');
+  assert.strictEqual(M.evaluateProbeReading(s1Step, '2.8V').status, 'FAIL');
+  assert.strictEqual(M.evaluateProbeReading(s1Step, ''), null);
+  const buMdProg = M.renderBringupMarkdown(plan, { [s0Step.stepId]: { st: 'PASS', val: '450Ω' }, [s1Step.stepId]: { st: 'FAIL', val: '2.8V' } });
+  assert.ok(buMdProg.includes('通过 **1**') && buMdProg.includes('异常 **1**') && buMdProg.includes('`450Ω`') && buMdProg.includes('`2.8V`'));
+  // Stage 2 has probe attached when I2C net exists
+  const i2cBuBoard = Object.assign({}, buBoard, { pads: buBoard.pads.slice() });
+  const i2cS2 = M.buildBringupPlan(i2cBuBoard, null).stage2.find(s => s.topic.includes('I2C'));
+  assert.ok(i2cS2 && i2cS2.probe && i2cS2.probe.net === 'I2C_SDA', 'Stage 2 I2C must attach probe pad');
+  // focusProbeOnCanvas must NOT highlight whole GND plane
+  let gndHighlighted = false, gndSel = null;
+  await M.focusProbeOnCanvas({ id: 'p_u1g', net: 'GND', layer: 1, x: 12, y: 3 }, {
+    pcb_Net: { highlightNet: async () => { gndHighlighted = true; } },
+    pcb_SelectControl: { doSelectPrimitives: async (ids) => { gndSel = ids; } },
+    dmt_EditorControl: { zoomToSelectedPrimitives: async () => true },
+  });
+  assert.strictEqual(gndHighlighted, false, 'focusProbeOnCanvas must skip full-board GND highlight');
+  assert.deepStrictEqual(gndSel, ['p_u1g']);
+  // POUR-02 AI fix script uses actual island net (AGND, not hardcoded GND)
+  const agndFinding = { ruleId: 'POUR-02', severity: 'P1', title: 'AGND island', target: 'L1', nets: ['AGND'], locationMm: [10, 10], impact: 'x', fix: 'y' };
+  const agndPrompt = M.renderAiFixPrompt({ boardName: 'ag', score: 94, verdictText: 'y', drc: { executed: true, count: 0 }, findings: [agndFinding] }, { pads: [], vias: [], traces: [], components: [], outlineBbox: [0, 0, 20, 20] });
+  assert.ok(agndPrompt.includes('pcb_PrimitiveVia.create("AGND"') && !agndPrompt.includes("pcb_PrimitiveVia.create('GND'"), 'POUR-02 AI prompt must use actual island net');
+  // Batch BOM swap preview & rollback + progress callback + normalized consolidation
+  const compStore = {
+    rc1: { getState_PrimitiveLock: () => false, getState_SupplierId: () => 'C111', getState_ManufacturerId: () => 'OLD1', getState_Manufacturer: () => 'M1', getState_Name: () => '100nF', getState_OtherProperty: () => ({}) },
+    rc2: { getState_PrimitiveLock: () => true, getState_SupplierId: () => 'C222', getState_ManufacturerId: () => 'OLD2', getState_Manufacturer: () => 'M2', getState_Name: () => '10k', getState_OtherProperty: () => ({}) },
+  };
+  const mockBomEda = {
+    pcb_PrimitiveComponent: {
+      get: async (id) => compStore[id],
+      modify: async (id, patch) => {
+        const cur = compStore[id];
+        if (patch.supplierId !== undefined) cur.getState_SupplierId = () => patch.supplierId;
+        if (patch.primitiveLock !== undefined) cur.getState_PrimitiveLock = () => patch.primitiveLock;
+      },
+    },
+  };
+  const bTx = await M.applyBomBatchSwapPreview([
+    { status: 'drop_in_basic', compIds: ['rc1'], designators: ['C1'], pkg: '0402', swapCandidate: { supplierId: 'C1525', mpn: 'CL05B104', pkg: '0402' } },
+    { status: 'drop_in_basic', compIds: ['rc2'], designators: ['R1'], pkg: '0402', swapCandidate: { supplierId: 'C25744', mpn: '0402WGF1002', pkg: '0402' } },
+    { status: 'review_alt', compIds: ['rc3'], designators: ['C9'], pkg: '0402', swapCandidate: { supplierId: 'C1525', mpn: 'CL05B104', pkg: '0402' } },
+  ], mockBomEda);
+  assert.strictEqual(bTx.swappedComps.length, 2, 'batch swap must skip review_alt items');
+  assert.strictEqual(compStore.rc1.getState_SupplierId(), 'C1525');
+  assert.strictEqual(compStore.rc2.getState_SupplierId(), 'C25744');
+  assert.strictEqual(compStore.rc2.getState_PrimitiveLock(), true, 'batch swap must preserve lock');
+  await M.rollbackBomSwap(bTx, mockBomEda);
+  assert.strictEqual(compStore.rc1.getState_SupplierId(), 'C111');
+  assert.strictEqual(compStore.rc2.getState_SupplierId(), 'C222');
+  // scanBomCostDown progress callback + 0.1uF/100nF consolidation
+  const progHits = [];
+  const fakeLibEda = {
+    lib_Device: {
+      searchByProperties: async (q) => {
+        if (q.supplierId === 'C5137468') return [{ supplierId: 'C5137468', name: '0.1uF', footprintName: 'C0402', description: '容值:0.1uF; 额定电压:16V', otherProperty: { 'JLCPCB Part Class': 'Extended Part', 'Supplier Part': 'C5137468', 'Supplier Footprint': '0402' } }];
+        if (q.supplierId === 'C1525') return [{ supplierId: 'C1525', name: '100nF', footprintName: 'C0402', description: '容值:100nF; 额定电压:16V', otherProperty: { 'JLCPCB Part Class': 'Basic Part', 'Supplier Part': 'C1525', 'Supplier Footprint': '0402' } }];
+        return [];
+      },
+      search: async () => [],
+    },
+  };
+  const consRep = await M.scanBomCostDown({
+    components: [
+      { id: 'x1', designator: 'C1', role: 'capacitor', footprint: 'C0402', supplierId: 'C5137468', value: '0.1uF' },
+      { id: 'x2', designator: 'C2', role: 'capacitor', footprint: 'C0402', supplierId: 'C1525', value: '100nF' },
+    ],
+  }, fakeLibEda, (cur, total) => progHits.push(`${cur}/${total}`));
+  assert.deepStrictEqual(progHits, ['1/2', '2/2']);
+  assert.ok(consRep.consolidateTips.length === 1 && /0\.1uF|100nF/i.test(consRep.consolidateTips[0]), '0.1uF and 100nF on 0402 must merge into consolidation tip');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

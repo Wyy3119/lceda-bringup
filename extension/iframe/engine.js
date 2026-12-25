@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.21.0';
+  const VERSION = '0.22.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -2799,7 +2799,8 @@
           const regs = Array.isArray(f._islandRegs) ? f._islandRegs : [];
           const spots = findSafeSpotsNear(f.locationMm[0], f.locationMm[1], [0.0, 0.6, 1.1, 1.6, 2.2, 2.9], board, 0.42, null, 140);
           const pick = regs.length ? spots.find((s) => regs.some((rg) => pointInRegion(s[0], s[1], rg))) : spots[0];
-          if (pick) execSteps.push(`// POUR-02 ${f.target}: 岛内 GND 缝合孔 @ (${pick[0]}, ${pick[1]}) mm\nawait withDrcGuard('POUR-02 ${f.target}', () => eda.pcb_PrimitiveVia.create('GND', ${(pick[0] / MIL_TO_MM).toFixed(2)}, ${(pick[1] / MIL_TO_MM).toFixed(2)}, ${(0.30 / MIL_TO_MM).toFixed(2)}, ${(0.55 / MIL_TO_MM).toFixed(2)}), (v) => eda.pcb_PrimitiveVia.delete([v.getState_PrimitiveId()]));`);
+          const pNet = (f.nets && f.nets[0]) || 'GND';
+          if (pick) execSteps.push(`// POUR-02 ${f.target}: 岛内 ${pNet} 缝合孔 @ (${pick[0]}, ${pick[1]}) mm\nawait withDrcGuard('POUR-02 ${f.target}', () => eda.pcb_PrimitiveVia.create(${JSON.stringify(pNet)}, ${(pick[0] / MIL_TO_MM).toFixed(2)}, ${(pick[1] / MIL_TO_MM).toFixed(2)}, ${(0.30 / MIL_TO_MM).toFixed(2)}, ${(0.55 / MIL_TO_MM).toFixed(2)}), (v) => eda.pcb_PrimitiveVia.delete([v.getState_PrimitiveId()]));`);
         } else if (board && f.ruleId === 'XTAL-01' && f.destMm) {
           const spots = findSafeSpotsNear(f.destMm[0], f.destMm[1], [2.2, 3.0, 3.8, 4.6], board, 1.5, null, 3);
           execSteps.push(`// XTAL-01 ${f.target}: 建议把晶振及负载电容移至 ${f.destLabel || 'MCU'} (${f.destMm[0]}, ${f.destMm[1]}) mm 旁 ${spots.length ? spots.map((s) => `(${s[0]},${s[1]})`).join(' / ') + ' mm 附近' : '空位'}（人工复核时钟包地与负载电容对称）`);
@@ -2999,7 +3000,9 @@
     let s = String(raw || '').trim().toUpperCase().replace(/\s+/g, '').replace(/OHMS?|Ω/g, 'R');
     if (!s) return '';
     if (/^0(?:\.0+)?R?$/.test(s)) return '0R';
-    let m = s.match(/^(\d+(?:\.\d+)?)([KMG])R?$/);
+    let m = s.match(/^(\d+)([RKMG])(\d+)$/);
+    if (m) return `${parseFloat(`${m[1]}.${m[3]}`)}${m[2]}`;
+    m = s.match(/^(\d+(?:\.\d+)?)([KMG])R?$/);
     if (m) return `${parseFloat(m[1])}${m[2]}`;
     m = s.match(/^(\d+(?:\.\d+)?)R$/);
     if (m) return `${parseFloat(m[1])}R`;
@@ -3007,7 +3010,9 @@
     if (m) {
       const unit = m[2].replace('ΜF', 'UF').replace('μF', 'UF');
       const v = parseFloat(m[1]);
+      if (unit === 'UF' && Math.abs(v - 0.47) < 1e-6) return '470NF';
       if (unit === 'UF' && Math.abs(v - 0.1) < 1e-6) return '100NF';
+      if (unit === 'UF' && Math.abs(v - 0.047) < 1e-6) return '47NF';
       if (unit === 'UF' && Math.abs(v - 0.01) < 1e-6) return '10NF';
       if (unit === 'UF' && Math.abs(v - 0.001) < 1e-6) return '1NF';
       return `${v}${unit}`;
@@ -3097,7 +3102,7 @@
     };
   }
 
-  async function scanBomCostDown(board, edaRef) {
+  async function scanBomCostDown(board, edaRef, onProgress) {
     const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
     if (!api || !api.lib_Device) throw new Error('当前环境未检测到嘉立创器件库 API（eda.lib_Device）。');
     const comps = ((board && board.components) || []).filter((c) => {
@@ -3182,7 +3187,11 @@
       return [];
     };
 
-    for (const g of list) {
+    for (let gi = 0; gi < list.length; gi++) {
+      const g = list[gi];
+      if (typeof onProgress === 'function') {
+        try { onProgress(gi + 1, list.length, `${g.designators.slice(0, 3).join(',')} ${g.mpn || g.name || g.value || ''}`.trim()); } catch (_) {}
+      }
       let cur = null;
       if (g.supplierId) cur = await lookupByC(g.supplierId);
       if (!cur && (g.mpn || g.name)) {
@@ -3328,10 +3337,11 @@
     // BOM 合单提示：同一封装 + 同一阻/容值却使用 ≥2 个不同立创编号（重复占 SMT 飞达料盘）
     const valGroups = new Map();
     for (const it of items) {
-      const val = (it.current && extractPassiveValFromDesc(it.current.description)) || (it.current && it.current.value) || '';
-      if (!val || !it.pkg) continue;
-      const vk = `${it.pkg}|${val.toUpperCase()}`;
-      if (!valGroups.has(vk)) valGroups.set(vk, { pkg: it.pkg, val, items: [] });
+      const rawVal = (it.current && extractPassiveValFromDesc(it.current.description)) || (it.current && it.current.value) || '';
+      if (!rawVal || !it.pkg) continue;
+      const normVal = normalizePassiveVal(rawVal) || rawVal.toUpperCase();
+      const vk = `${it.pkg}|${normVal}`;
+      if (!valGroups.has(vk)) valGroups.set(vk, { pkg: it.pkg, val: rawVal, normVal, items: [] });
       valGroups.get(vk).items.push(it);
     }
     const consolidateTips = [];
@@ -3382,15 +3392,9 @@
     return '\uFEFF' + rows.join('\r\n');
   }
 
-  async function applyBomSwapPreview(item, candidate, edaRef) {
-    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
-    if (!api || !api.pcb_PrimitiveComponent || !api.pcb_PrimitiveComponent.modify || !api.pcb_PrimitiveComponent.get) {
-      throw new Error('当前嘉立创版本未开放修改器件属性 API。');
-    }
-    if (!item || item.status !== 'drop_in_basic' || !candidate || !candidate.supplierId) {
-      throw new Error('仅允许对「同封装 + 已命中立创基础库」的平替执行一键试换；跨封装方案请改原理图/PCB。');
-    }
-    const tx = { swappedComps: [], actions: [], skipped: [] };
+  async function swapOneBomItemIntoTx(api, item, candidate, tx) {
+    if (!item || item.status !== 'drop_in_basic' || !candidate || !candidate.supplierId) return false;
+    let count = 0;
     for (const cid of (item.compIds || [])) {
       const raw = await api.pcb_PrimitiveComponent.get(cid);
       if (!raw) continue;
@@ -3419,9 +3423,41 @@
         try { await api.pcb_PrimitiveComponent.modify(cid, { primitiveLock: true }); } catch (_) {}
       }
       tx.swappedComps.push({ id: cid, fromSupplierId, fromMpn, fromMfr, fromName, fromOther, wasLocked });
+      count++;
     }
-    if (tx.swappedComps.length) {
+    if (count > 0) {
       tx.actions.push(`[已试换基础库] ${item.designators.join(', ')} → ${candidate.supplierId} (${candidate.mpn || candidate.name}，${candidate.pkg || item.pkg})（请同步核对原理图位号与耐压/精度）`);
+      return true;
+    }
+    return false;
+  }
+
+  async function applyBomSwapPreview(item, candidate, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !api.pcb_PrimitiveComponent || !api.pcb_PrimitiveComponent.modify || !api.pcb_PrimitiveComponent.get) {
+      throw new Error('当前嘉立创版本未开放修改器件属性 API。');
+    }
+    if (!item || item.status !== 'drop_in_basic' || !candidate || !candidate.supplierId) {
+      throw new Error('仅允许对「同封装 + 已命中立创基础库」的平替执行一键试换；跨封装方案请改原理图/PCB。');
+    }
+    const tx = { swappedComps: [], actions: [], skipped: [] };
+    await swapOneBomItemIntoTx(api, item, candidate, tx);
+    return tx;
+  }
+
+  async function applyBomBatchSwapPreview(items, edaRef) {
+    const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
+    if (!api || !api.pcb_PrimitiveComponent || !api.pcb_PrimitiveComponent.modify || !api.pcb_PrimitiveComponent.get) {
+      throw new Error('当前嘉立创版本未开放修改器件属性 API。');
+    }
+    const tx = { swappedComps: [], actions: [], skipped: [] };
+    for (const item of (items || [])) {
+      if (!item || item.status !== 'drop_in_basic' || !item.swapCandidate || !item.swapCandidate.supplierId) continue;
+      try {
+        await swapOneBomItemIntoTx(api, item, item.swapCandidate, tx);
+      } catch (err) {
+        tx.skipped.push(`${item.designators.join(', ')}：${err && err.message ? err.message : String(err)}`);
+      }
     }
     return tx;
   }
@@ -3652,16 +3688,26 @@
 
     const stage2 = [];
     const comps = (board && board.components) || [];
-    const xtals = comps.filter((c) => (c.role || inferRole(c)) === 'crystal').map((c) => c.designator);
+    const xtals = comps.filter((c) => (c.role || inferRole(c)) === 'crystal');
     const i2cNets = netArr.filter((n) => RE_I2C.test(n));
     const ccNets = netArr.filter((n) => RE_USB_CC.test(n));
     const uartNets = netArr.filter((n) => /(^|[_-])(TXD?|RXD?|UART\d*[_-](TX|RX)|USART\d*[_-](TX|RX))\d*($|[_-])/i.test(n));
     const diffPairs = findDiffPairs(allNets);
-    if (xtals.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: '晶振起振确认', targets: xtals, net: '', action: '示波器 10× 探头轻触 OSC_OUT 脚，核对频率与幅值。' });
-    if (i2cNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'I2C 空闲电平', targets: i2cNets.slice(0, 4), net: i2cNets[0], action: '空闲时 SDA/SCL 静态电压应接近上拉电源（如 3.3V），确认无拉死。' });
-    if (ccNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'Type-C CC 供电', targets: ccNets, net: ccNets[0], action: '双头 C-to-C 线正反插，确认 VBUS 均稳定出 5V。' });
-    if (uartNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'UART 串口核对', targets: uartNets.slice(0, 4), net: uartNets[0], action: '核对 TX↔RX 交叉接法，统一波特率测试收发无乱码。' });
-    if (diffPairs.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: '差分总线验证', targets: diffPairs.slice(0, 3).map((d) => `${d.netP}/${d.netN}`), net: diffPairs[0].netP, action: 'USB 验证稳定枚举；CAN/RS485 断电测两线间端接阻值（单端约 120Ω / 双端约 60Ω）。' });
+    if (xtals.length) {
+      const x0 = xtals[0];
+      stage2.push({
+        stepId: `S2-${stage2.length + 1}`,
+        topic: '晶振起振确认',
+        targets: xtals.map((c) => c.designator),
+        net: '',
+        probe: { id: x0.id || '', compId: x0.id || '', net: '', layer: x0.layer || 1, x: round2(x0.x), y: round2(x0.y), label: `${x0.designator} @ (${round2(x0.x)}, ${round2(x0.y)}) mm` },
+        action: '示波器 10× 探头轻触 OSC_OUT 脚，核对频率与幅值。',
+      });
+    }
+    if (i2cNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'I2C 空闲电平', targets: i2cNets.slice(0, 4), net: i2cNets[0], probe: bestProbePad(board, i2cNets[0]), action: '空闲时 SDA/SCL 静态电压应接近上拉电源（如 3.3V），确认无拉死。' });
+    if (ccNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'Type-C CC 供电', targets: ccNets, net: ccNets[0], probe: bestProbePad(board, ccNets[0]), action: '双头 C-to-C 线正反插，确认 VBUS 均稳定出 5V。' });
+    if (uartNets.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: 'UART 串口核对', targets: uartNets.slice(0, 4), net: uartNets[0], probe: bestProbePad(board, uartNets[0]), action: '核对 TX↔RX 交叉接法，统一波特率测试收发无乱码。' });
+    if (diffPairs.length) stage2.push({ stepId: `S2-${stage2.length + 1}`, topic: '差分总线验证', targets: diffPairs.slice(0, 3).map((d) => `${d.netP}/${d.netN}`), net: diffPairs[0].netP, probe: bestProbePad(board, diffPairs[0].netP), action: 'USB 验证稳定枚举；CAN/RS485 断电测两线间端接阻值（单端约 120Ω / 双端约 60Ω）。' });
 
     const preBlockers = ((auditResult && auditResult.findings) || []).filter((f) => f.severity === 'P0' || f.severity === 'P1').slice(0, 5);
     return {
@@ -3807,13 +3853,72 @@
     };
   }
 
-  function renderBringupMarkdown(plan) {
+  function evaluateProbeReading(step, rawValue) {
+    const raw = String(rawValue == null ? '' : rawValue).trim();
+    if (!step || !raw) return null;
+    const sid = String(step.stepId || '');
+    const low = raw.toLowerCase();
+    if (sid.startsWith('S0')) {
+      if (/(不响|不长鸣|未短路|无短路|开路|无穷|\bol\b|\bopen\b|inf)/i.test(raw)) {
+        return { status: 'PASS', note: '无短路' };
+      }
+      if (/(短路|长鸣|导通|蜂鸣|哔|\bshort\b|\bbeep\b)/i.test(raw)) {
+        return { status: 'FAIL', note: '疑似对地短路' };
+      }
+      const m = raw.match(/^(\d+(?:\.\d+)?)\s*(mΩ|mohm|MΩ|Mohm|kΩ|kohm|KΩ|Kohm|k|K|m|M|Ω|ohm|OHM|R|r)?$/);
+      if (!m) return null;
+      let ohm = parseFloat(m[1]);
+      const u = m[2] || '';
+      if (u === 'mΩ' || u === 'mohm') ohm *= 1e-3;
+      else if (u === 'M' || u === 'm' || u === 'MΩ' || u === 'Mohm') ohm *= 1e6;
+      else if (u === 'k' || u === 'K' || u === 'kΩ' || u === 'KΩ' || u === 'kohm' || u === 'Kohm') ohm *= 1e3;
+      if (!Number.isFinite(ohm)) return null;
+      return ohm < 50
+        ? { status: 'FAIL', note: `实测 ${ohm < 10 ? ohm.toFixed(1) : Math.round(ohm)}Ω < 50Ω（疑似短路）` }
+        : { status: 'PASS', note: `实测 ≥ 50Ω（无明显短路）` };
+    }
+    if (sid.startsWith('S1') && step.nominalV) {
+      const m = low.match(/^(-?\d+(?:\.\d+)?)\s*(mv|v)?$/);
+      if (!m) return null;
+      let v = parseFloat(m[1]);
+      if (m[2] === 'mv') v /= 1000;
+      if (!Number.isFinite(v)) return null;
+      const lo = step.nominalV * 0.95;
+      const hi = step.nominalV * 1.05;
+      if (v >= lo && v <= hi) return { status: 'PASS', note: `${v.toFixed(2)}V 在 ±5% 内` };
+      return { status: 'FAIL', note: `${v.toFixed(2)}V ${v < lo ? '偏低' : '偏高'}（期望 ${lo.toFixed(2)}~${hi.toFixed(2)}V）` };
+    }
+    return null;
+  }
+
+  function renderBringupMarkdown(plan, probeRecords) {
+    const rec = (probeRecords && typeof probeRecords === 'object') ? probeRecords : {};
+    const readEntry = (sid) => {
+      const v = rec[sid];
+      if (!v) return { st: '', val: '' };
+      if (typeof v === 'string') return { st: v, val: '' };
+      return { st: String(v.st || ''), val: String(v.val || '') };
+    };
+    const allIds = [...(plan.stage0 || []), ...(plan.stage1 || []), ...(plan.stage2 || [])].map((s) => s.stepId);
+    let passCnt = 0, failCnt = 0;
+    allIds.forEach((id) => {
+      const e = readEntry(id);
+      if (e.st === 'PASS') passCnt++;
+      else if (e.st === 'FAIL') failCnt++;
+    });
+    const box = (sid) => {
+      const e = readEntry(sid);
+      const mark = e.st === 'PASS' ? '[x]' : (e.st === 'FAIL' ? '[!]' : '[ ]');
+      const tail = (e.st || e.val) ? ` — **${e.st || '已录'}**${e.val ? `（实测: \`${e.val}\`）` : ''}` : '';
+      return { mark, tail };
+    };
     const lines = [
       `# 上电防冒烟点测单（${plan.boardName}）`,
       '',
       '> 焊接找位号勾选请搭配开源 iBOM（`eext-interactive-html-bom`）；本单专注 **防冒烟点测 + 故障定位**。',
+      allIds.length ? `> 当前进度：已测 **${passCnt + failCnt}/${allIds.length}** · 通过 **${passCnt}** · 异常 **${failCnt}**` : '',
       '',
-    ];
+    ].filter((ln, i, arr) => !(ln === '' && i > 0 && arr[i - 1] === ''));
     if (plan.powerTree.powerLinks.length) {
       lines.push('## 电源树拓扑');
       plan.powerTree.powerLinks.forEach((lk) => lines.push(`- \`${lk.fromNet}\` → **${lk.component}** → \`${lk.toNet}\``));
@@ -3822,14 +3927,21 @@
     lines.push('## Stage 0：断电防冒烟（蜂鸣档测对地短路）');
     if (!plan.stage0.length) lines.push('- 未识别到电源轨');
     plan.stage0.forEach((s) => {
-      lines.push(`- [ ] **${s.stepId} \`${s.net}\`**：推荐红笔 \`${s.probe ? s.probe.label : '未找到'}\` / 黑笔 \`${s.gndRef}\`（${s.criteria}）`);
+      const b = box(s.stepId);
+      lines.push(`- ${b.mark} **${s.stepId} \`${s.net}\`**：推荐红笔 \`${s.probe ? s.probe.label : '未找到'}\` / 黑笔 \`${s.gndRef}\`（${s.criteria}）${b.tail}`);
       if (s.suspects.length) lines.push(`  - 若短路优先查：${s.suspects.map((x) => `\`${x.label}\``).join(' → ')}`);
     });
     lines.push('', '## Stage 1：限流上电逐级测电压');
-    plan.stage1.forEach((s) => lines.push(`- [ ] **${s.stepId} \`${s.net}\`**：点 \`${s.probe ? s.probe.label : '未找到'}\` → 预期 **${s.expected}**`));
+    plan.stage1.forEach((s) => {
+      const b = box(s.stepId);
+      lines.push(`- ${b.mark} **${s.stepId} \`${s.net}\`**：点 \`${s.probe ? s.probe.label : '未找到'}\` → 预期 **${s.expected}**${b.tail}`);
+    });
     if (plan.stage2.length) {
       lines.push('', '## Stage 2：时钟与通信核验');
-      plan.stage2.forEach((s) => lines.push(`- [ ] **${s.stepId} ${s.topic}**（${s.targets.join(', ')}）：${s.action}`));
+      plan.stage2.forEach((s) => {
+        const b = box(s.stepId);
+        lines.push(`- ${b.mark} **${s.stepId} ${s.topic}**（${s.targets.join(', ')}）：${s.action}${b.tail}`);
+      });
     }
     return lines.join('\n');
   }
@@ -3844,7 +3956,8 @@
     if (target.layer && (target.layer === 1 || target.layer === 2) && api.pcb_Layer && api.pcb_Layer.selectLayer) {
       try { await api.pcb_Layer.selectLayer(target.layer); } catch (_) {}
     }
-    if (target.net && api.pcb_Net && api.pcb_Net.highlightNet) {
+    // 跳过整板 GND 地网络高亮，避免整张铺铜泛白遮挡焊盘视线
+    if (target.net && !isGndNet(target.net) && api.pcb_Net && api.pcb_Net.highlightNet) {
       try { await api.pcb_Net.highlightNet(target.net); } catch (_) {}
     }
     const pid = target.id || target.probePadId || target.compId;
@@ -3896,6 +4009,7 @@
     bestProbePad,
     buildBringupPlan,
     traceFaultInBoard,
+    evaluateProbeReading,
     renderBringupMarkdown,
     renderMarkdownReport,
     renderAiFixPrompt,
@@ -3923,6 +4037,7 @@
     renderBomCsv,
     scanBomCostDown,
     applyBomSwapPreview,
+    applyBomBatchSwapPreview,
     rollbackBomSwap,
   };
 

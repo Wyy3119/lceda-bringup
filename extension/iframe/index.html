@@ -215,6 +215,7 @@
   let lastBoard = null;
   let pendingTx = null;
   let bomReport = null;
+  let bomFilter = 'ALL';
   let pendingBomTx = null;
   let bringupPlan = null;
   let traceResult = null;
@@ -222,6 +223,12 @@
   let probeStatus = {};
   let activeFilter = 'ALL';
 
+  function getProbeRec(id) {
+    const v = probeStatus[id];
+    if (!v) return { st: '', val: '', note: '' };
+    if (typeof v === 'string') return { st: v, val: '', note: '' };
+    return { st: String(v.st || ''), val: String(v.val || ''), note: String(v.note || '') };
+  }
   function loadProbeStatus(boardName) {
     try {
       const raw = window.localStorage && window.localStorage.getItem('lceda_bringup_probe_' + (boardName || 'pcb'));
@@ -232,6 +239,18 @@
     try {
       if (window.localStorage) window.localStorage.setItem('lceda_bringup_probe_' + (boardName || 'pcb'), JSON.stringify(probeStatus));
     } catch (_) {}
+  }
+  async function refreshBoardFromEda() {
+    const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
+    if (!api) return false;
+    const fresh = await M.extractBoardFromEda(api, false);
+    if (fresh && (fresh.components.length || fresh.traces.length)) {
+      if (lastBoard && lastBoard.drc) fresh.drc = lastBoard.drc;
+      lastBoard = fresh;
+      lastResult = M.buildAuditResult(lastBoard);
+      return true;
+    }
+    return false;
   }
 
   function esc(s) {
@@ -437,16 +456,28 @@
     };
     let barHtml = '';
     if (pendingBomTx) {
+      const skipLis = (pendingBomTx.skipped || []).map((s) => `<li style="color:#9A3412">未采用：${esc(s)}</li>`).join('');
       barHtml = `<div class="review-bar">
         <div class="rb-hd">💰 基础库属性试换预览中（尚未保存）</div>
-        <ul>${pendingBomTx.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
+        <ul>${pendingBomTx.actions.map((a) => `<li>${esc(a)}</li>`).join('')}${skipLis}</ul>
         <div class="rb-btns">
           <button class="save-btn" id="btnCommitBom">✅ 确认保存</button>
           <button class="rollback-btn" id="btnRollbackBom">↩️ 一键回退</button>
         </div>
       </div>`;
     }
-    const cards = b.items.map((it, idx) => {
+    const dropInItems = b.items.filter((x) => x.status === 'drop_in_basic' && x.swapCandidate);
+    const bomFilters = [
+      ['ALL', `全部 (${b.items.length})`],
+      ['drop_in_basic', `可直替 (${b.dropInCount})`],
+      ['not_found', `未入库 (${b.notFoundCount})`],
+      ['review_alt', `平替需改板 (${b.reviewAltCount || 0})`],
+      ['extended_no_alt', `扩展库 (${b.items.filter((x) => x.status === 'extended_no_alt').length})`],
+      ['basic_ok', `基础库 (${b.basicCount})`],
+    ].map(([k, lbl]) => `<span class="pill bom-pill ${bomFilter === k ? 'active' : ''}" data-bf="${k}">${esc(lbl)}</span>`).join('');
+    const shownItems = bomFilter === 'ALL' ? b.items : b.items.filter((x) => x.status === bomFilter);
+    const cards = shownItems.length ? shownItems.map((it) => {
+      const idx = b.items.indexOf(it);
       const [, badgeTxt, fg, bg] = clsMap[it.status] || ['INFO', it.status, '#475569', '#F1F5F9'];
       const curTxt = it.current
         ? `${it.current.supplierId || '无C号'} · ${it.current.partClassLabel}${it.current.mfr ? ' · ' + it.current.mfr : ''}`
@@ -475,7 +506,7 @@
         ${altHtml}
         <div class="loc">📍 点击缩放画布定位 ${esc(it.designators.slice(0, 4).join(', '))}${it.designators.length > 4 ? ' …' : ''}</div>
       </div>`;
-    }).join('');
+    }).join('') : `<div class="empty">当前筛选下没有物料。</div>`;
     app.innerHTML = `${barHtml}
       <div class="contrast" style="grid-template-columns:repeat(4,1fr)">
         <div class="kpi"><div class="lbl">基础库</div><div class="val" style="color:#059669;font-size:20px">${b.basicCount}</div></div>
@@ -483,17 +514,38 @@
         <div class="kpi"><div class="lbl">未命中</div><div class="val" style="color:#DC2626;font-size:20px">${b.notFoundCount}</div></div>
         <div class="kpi"><div class="lbl">可直替</div><div class="val" style="color:#2563EB;font-size:20px">${b.dropInCount}</div></div>
       </div>
-      <div class="punch" style="gap:6px">
-        <span style="font-size:11px;flex:1">${esc(b.estFeeSavedNote)}</span>
+      <div class="punch" style="gap:6px;flex-wrap:wrap">
+        <span style="font-size:11px;flex:1;min-width:160px">${esc(b.estFeeSavedNote)}</span>
+        ${(!pendingBomTx && dropInItems.length >= 2) ? `<button id="btnBatchSwapBom" class="save-btn">⚡ 一键试换 ${dropInItems.length} 项</button>` : ''}
+        <button id="btnRefreshBom" style="background:#fff;color:#0F172A">刷新</button>
         <button id="btnExportBomCsv" style="background:#fff;color:#059669;border-color:#059669">导出 CSV</button>
         <button id="btnBackAudit" style="background:#fff;color:#0F172A">返回体检</button>
       </div>
+      <div class="filters">${bomFilters}</div>
       ${(b.consolidateTips && b.consolidateTips.length) ? `<div class="review-bar"><div class="rb-hd">📦 BOM 合单省料盘提示</div><ul>${b.consolidateTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''}
       <div class="list">${cards}</div>
       ${b.truncatedGroups ? `<div class="foot">本次优先核验前 ${b.totalGroups} 种物料，另有 ${b.truncatedGroups} 种未展开。</div>` : ''}
       <div class="foot">数据实时来自嘉立创系统库（已过滤 C99 社区伪编号）· 绝不编造单价/库存 · v${esc(M.VERSION)}</div>`;
     const back = document.getElementById('btnBackAudit');
     if (back) back.addEventListener('click', () => render());
+    const refBom = document.getElementById('btnRefreshBom');
+    if (refBom) refBom.addEventListener('click', async () => { await runBomScan(true); });
+    const batchBtn = document.getElementById('btnBatchSwapBom');
+    if (batchBtn) batchBtn.addEventListener('click', async () => {
+      if (pendingBomTx || !dropInItems.length) return;
+      try {
+        pendingBomTx = await M.applyBomBatchSwapPreview(dropInItems);
+        renderBomView();
+      } catch (err) {
+        app.innerHTML = `<div class="status" style="color:#DC2626">批量试换失败：${esc(err && err.message ? err.message : String(err))}</div>`;
+      }
+    });
+    app.querySelectorAll('.bom-pill').forEach((el) => {
+      el.addEventListener('click', () => {
+        bomFilter = el.getAttribute('data-bf');
+        renderBomView();
+      });
+    });
     const expCsv = document.getElementById('btnExportBomCsv');
     if (expCsv) expCsv.addEventListener('click', async () => {
       const blob = new Blob([M.renderBomCsv(b)], { type: 'text/csv;charset=utf-8' });
@@ -501,9 +553,9 @@
       await saveBlob(blob, `${bname}_BOM降本清单.csv`);
     });
     const cb = document.getElementById('btnCommitBom');
-    if (cb) cb.addEventListener('click', async () => { await M.commitPreviewFixes(); pendingBomTx = null; await runBomScan(); });
+    if (cb) cb.addEventListener('click', async () => { await M.commitPreviewFixes(); pendingBomTx = null; await runBomScan(true); });
     const rb = document.getElementById('btnRollbackBom');
-    if (rb) rb.addEventListener('click', async () => { await M.rollbackBomSwap(pendingBomTx); pendingBomTx = null; await runBomScan(); });
+    if (rb) rb.addEventListener('click', async () => { await M.rollbackBomSwap(pendingBomTx); pendingBomTx = null; await runBomScan(false); });
     app.querySelectorAll('.bom-ext-link').forEach((a) => {
       a.addEventListener('click', (ev) => ev.stopPropagation());
     });
@@ -529,12 +581,19 @@
     });
   }
 
-  async function runBomScan() {
+  async function runBomScan(forceRefreshBoard) {
     if (!lastBoard) await scan();
+    else if (forceRefreshBoard) {
+      app.innerHTML = '<div class="status">正在重新读取最新 PCB 器件属性…</div>';
+      try { await refreshBoardFromEda(); } catch (_) {}
+    }
     if (!lastBoard) return;
-    app.innerHTML = '<div class="status">正在直连嘉立创系统库核验基础库 / 扩展库 / 未入库物料并查找低成本平替…</div>';
+    app.innerHTML = '<div class="status" id="bomProg">正在直连嘉立创系统库核验基础库 / 扩展库 / 未入库物料…</div>';
     try {
-      bomReport = await M.scanBomCostDown(lastBoard);
+      bomReport = await M.scanBomCostDown(lastBoard, null, (cur, total, lbl) => {
+        const el = document.getElementById('bomProg');
+        if (el) el.textContent = `正在实时核验系统库 ${cur}/${total}：${lbl}…`;
+      });
       renderBomView();
     } catch (err) {
       app.innerHTML = `<div class="status" style="color:#DC2626">BOM 降本扫描失败：${esc(err && err.message ? err.message : String(err))}<br/><br/><button id="btnRetryBack">返回体检</button></div>`;
@@ -546,12 +605,24 @@
   function renderBringupView() {
     if (!bringupPlan) return;
     const p = bringupPlan;
+    const allSteps = [...p.stage0, ...p.stage1, ...p.stage2];
+    const passCnt = allSteps.filter((s) => getProbeRec(s.stepId).st === 'PASS').length;
+    const failCnt = allSteps.filter((s) => getProbeRec(s.stepId).st === 'FAIL').length;
     const statusBadge = (id) => {
-      const st = probeStatus[id];
+      const st = getProbeRec(id).st;
       return `<span style="display:flex;gap:4px">
         <button class="pb-mark" data-step="${esc(id)}" data-st="PASS" style="padding:2px 6px;${st === 'PASS' ? 'background:#059669;color:#fff;border-color:#059669' : ''}">过</button>
         <button class="pb-mark" data-step="${esc(id)}" data-st="FAIL" style="padding:2px 6px;${st === 'FAIL' ? 'background:#DC2626;color:#fff;border-color:#DC2626' : ''}">挂</button>
       </span>`;
+    };
+    const readingRow = (s, ph) => {
+      const rec = getProbeRec(s.stepId);
+      const traceBtn = rec.st === 'FAIL' ? `<button class="pb-trace" data-net="${esc(s.net)}" data-sid="${esc(s.stepId)}" style="padding:2px 6px;border-color:#DC2626;color:#DC2626">→ 反查</button>` : '';
+      return `<div style="display:flex;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap">
+        <input class="pb-val" data-step="${esc(s.stepId)}" type="text" value="${esc(rec.val)}" placeholder="${esc(ph)}" style="width:118px;padding:3px 7px;border:1px solid #CBD5E1;border-radius:6px;font-size:11px" />
+        ${rec.note ? `<span style="font-size:11px;color:${rec.st === 'FAIL' ? '#DC2626' : '#059669'};font-weight:600">${esc(rec.note)}</span>` : ''}
+        ${traceBtn}
+      </div>`;
     };
     const quickChips = ['3V3 短路', '5V 没电', 'USB 不识别', 'I2C 无响应', '晶振不起振']
       .map((q) => `<span class="pill trace-chip" data-q="${esc(q)}">${esc(q)}</span>`).join('');
@@ -576,61 +647,84 @@
         ${suspHtml}
       </div>`;
     }
-    const s0Html = p.stage0.length ? p.stage0.map((s, i) => `
-      <div class="card ${probeStatus[s.stepId] === 'FAIL' ? 'P0' : (probeStatus[s.stepId] === 'PASS' ? 'INFO' : 'P1')}" style="cursor:default">
+    const blockerHtml = (p.preBlockers && p.preBlockers.length)
+      ? `<details class="review-bar" style="padding:7px 10px"><summary style="cursor:pointer;font-weight:700;color:#92400E">⚠️ 上电前必看告警（${p.preBlockers.length} 项）</summary><ul style="margin:4px 0 0 18px">${p.preBlockers.map((bf, i) => `<li style="cursor:pointer" class="pb-blocker" data-idx="${i}"><b>[${esc(bf.severity)}/${esc(bf.ruleId)}]</b> ${esc(bf.title)}</li>`).join('')}</ul></details>`
+      : '';
+    const s0Html = p.stage0.length ? p.stage0.map((s, i) => {
+      const st = getProbeRec(s.stepId).st;
+      return `<div class="card ${st === 'FAIL' ? 'P0' : (st === 'PASS' ? 'INFO' : 'P1')}" style="cursor:default">
         <div class="card-hd" style="justify-content:space-between">
           <div><span class="badge P1">${esc(s.stepId)}</span> <span class="title">${esc(s.net)} 断电测短路</span></div>
           ${statusBadge(s.stepId)}
         </div>
         <div class="row">${esc(s.action)}（合格：${esc(s.criteria)}）</div>
+        ${readingRow(s, '实测如 450Ω / OL')}
         ${s.suspects.length ? `<div class="row"><b>若短路先查：</b>${s.suspects.map((x) => esc(x.label)).join(' → ')}</div>` : ''}
         <div class="loc" style="display:flex;gap:8px;flex-wrap:wrap">
           ${s.probe ? `<button class="probe-focus" data-kind="s0" data-idx="${i}">🔴 红笔：${esc(s.probe.label)}</button>` : '<span>未找到合适焊盘</span>'}
           ${s.gndProbe ? `<button class="probe-focus" data-kind="gnd">⚫ 黑笔：${esc(s.gndProbe.label)}</button>` : ''}
         </div>
-      </div>`).join('') : '<div class="row" style="color:#64748B">当前板未识别出电源轨网络。</div>';
+      </div>`;
+    }).join('') : '<div class="row" style="color:#64748B">当前板未识别出电源轨网络。</div>';
 
-    const s1Html = p.stage1.map((s, i) => `
-      <div class="card ${probeStatus[s.stepId] === 'FAIL' ? 'P0' : 'INFO'}" style="cursor:default">
+    const s1Html = p.stage1.map((s, i) => {
+      const st = getProbeRec(s.stepId).st;
+      return `<div class="card ${st === 'FAIL' ? 'P0' : 'INFO'}" style="cursor:default">
         <div class="card-hd" style="justify-content:space-between">
           <div><span class="badge INFO">${esc(s.stepId)}</span> <span class="title">${esc(s.net)} → ${esc(s.expected)}</span></div>
           ${statusBadge(s.stepId)}
         </div>
         <div class="row">${esc(s.action)}</div>
+        ${readingRow(s, s.nominalV ? `实测如 ${s.nominalV.toFixed(2)}V` : '实测电压')}
         ${s.probe ? `<div class="loc"><button class="probe-focus" data-kind="s1" data-idx="${i}">🔴 红笔定位：${esc(s.probe.label)}</button></div>` : ''}
-      </div>`).join('');
+      </div>`;
+    }).join('');
 
-    const s2Html = p.stage2.map((s) => `
-      <div class="card INFO" style="cursor:default">
-        <div class="card-hd"><span class="badge INFO">${esc(s.stepId)}</span> <span class="title">${esc(s.topic)}</span></div>
+    const s2Html = p.stage2.map((s, i) => {
+      const st = getProbeRec(s.stepId).st;
+      return `<div class="card ${st === 'FAIL' ? 'P0' : 'INFO'}" style="cursor:default">
+        <div class="card-hd" style="justify-content:space-between">
+          <div><span class="badge INFO">${esc(s.stepId)}</span> <span class="title">${esc(s.topic)}</span></div>
+          ${statusBadge(s.stepId)}
+        </div>
         <div class="row"><b>对象：</b>${esc(s.targets.join(', '))}</div>
         <div class="row">${esc(s.action)}</div>
-      </div>`).join('');
+        ${s.probe ? `<div class="loc"><button class="probe-focus" data-kind="s2" data-idx="${i}">📍 定位：${esc(s.probe.label)}</button></div>` : ''}
+      </div>`;
+    }).join('');
 
+    const pct = allSteps.length ? Math.round(((passCnt + failCnt) / allSteps.length) * 100) : 0;
     app.innerHTML = `
-      <div class="punch" style="gap:6px">
-        <span style="font-size:11px;flex:1">⚡ 焊后防冒烟点测 + 故障反查（焊接勾选推荐搭配开源 iBOM）</span>
+      <div class="punch" style="gap:6px;flex-wrap:wrap">
+        <span style="font-size:11px;flex:1;min-width:150px">⚡ 已测 ${passCnt + failCnt}/${allSteps.length}（过 ${passCnt} · 挂 ${failCnt}）· 与 iBOM 互补</span>
+        <button id="btnResetProbe" style="background:#fff;color:#64748B">清空记录</button>
         <button id="btnExportPlanMd" style="background:#fff;color:#2563EB;border-color:#2563EB">导出单</button>
         <button id="btnBackFromBringup" style="background:#fff;color:#0F172A">返回体检</button>
+      </div>
+      <div style="height:5px;background:#E2E8F0;border-radius:99px;overflow:hidden;margin:-4px 0 8px">
+        <div style="height:100%;width:${pct}%;background:${failCnt ? '#DC2626' : '#059669'};transition:0.2s"></div>
       </div>
       <div style="display:flex;gap:6px;margin-bottom:6px">
         <input id="traceInput" type="text" value="${esc(traceQuery)}" placeholder="输入故障/网名/位号，如：3V3 短路、5V 没电、U3" style="flex:1;padding:6px 10px;border:1px solid #CBD5E1;border-radius:8px;font-size:12px" />
         <button id="btnTraceGo" class="primary">反查</button>
       </div>
       <div class="filters">${quickChips}</div>
+      ${blockerHtml}
       ${traceHtml}
       ${p.powerTree.powerLinks.length ? `<div class="review-bar" style="background:#F8FAFC;border-color:#CBD5E1;color:#334155"><div class="rb-hd" style="color:#0F172A">🔌 自动识别电源树</div><div>${p.powerTree.powerLinks.map((lk) => `<code>${esc(lk.fromNet)}</code> → <b>${esc(lk.designator)}</b> → <code>${esc(lk.toNet)}</code>`).join(' · ')}</div></div>` : ''}
       <div class="row" style="font-weight:800;margin:8px 0 4px">Stage 0 · 断电防冒烟（蜂鸣档测对地短路）</div>
       <div class="list">${s0Html}</div>
       ${s1Html ? `<div class="row" style="font-weight:800;margin:10px 0 4px">Stage 1 · 限流上电逐级测电压</div><div class="list">${s1Html}</div>` : ''}
       ${s2Html ? `<div class="row" style="font-weight:800;margin:10px 0 4px">Stage 2 · 时钟与通信接口核验</div><div class="list">${s2Html}</div>` : ''}
-      <div class="foot">点测与反查全部在本地画布内完成 · 点「挂」自动跳故障反查 · v${esc(M.VERSION)}</div>`;
+      <div class="foot">输入实测值自动判 过/挂（导出单同步记录）· 点「挂」可反查嫌疑器件 · v${esc(M.VERSION)}</div>`;
 
     const back = document.getElementById('btnBackFromBringup');
     if (back) back.addEventListener('click', () => render());
+    const rst = document.getElementById('btnResetProbe');
+    if (rst) rst.addEventListener('click', () => { probeStatus = {}; saveProbeStatus(p.boardName); traceResult = null; traceQuery = ''; renderBringupView(); });
     const exp = document.getElementById('btnExportPlanMd');
     if (exp) exp.addEventListener('click', async () => {
-      const blob = new Blob([M.renderBringupMarkdown(p)], { type: 'text/markdown;charset=utf-8' });
+      const blob = new Blob([M.renderBringupMarkdown(p, probeStatus)], { type: 'text/markdown;charset=utf-8' });
       await saveBlob(blob, `${p.boardName}_上电点测单.md`);
     });
     const doTrace = (q) => {
@@ -645,6 +739,15 @@
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') doTrace(inp.value); });
     }
     app.querySelectorAll('.trace-chip').forEach((ch) => ch.addEventListener('click', () => doTrace(ch.getAttribute('data-q'))));
+    app.querySelectorAll('.pb-blocker').forEach((li) => li.addEventListener('click', async () => {
+      const bf = p.preBlockers[Number(li.getAttribute('data-idx'))];
+      if (bf) await M.focusFindingOnCanvas(bf);
+    }));
+    app.querySelectorAll('.pb-trace').forEach((btn) => btn.addEventListener('click', () => {
+      const net = btn.getAttribute('data-net');
+      const sid = btn.getAttribute('data-sid') || '';
+      if (net) doTrace(`${net} ${sid.startsWith('S0') ? '短路' : '没电压'}`);
+    }));
     app.querySelectorAll('.probe-focus').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const k = btn.getAttribute('data-kind');
@@ -652,6 +755,7 @@
         if (k === 'gnd' && p.powerTree.gndProbe) await M.focusProbeOnCanvas(p.powerTree.gndProbe);
         else if (k === 's0' && p.stage0[idx] && p.stage0[idx].probe) await M.focusProbeOnCanvas(p.stage0[idx].probe);
         else if (k === 's1' && p.stage1[idx] && p.stage1[idx].probe) await M.focusProbeOnCanvas(p.stage1[idx].probe);
+        else if (k === 's2' && p.stage2[idx] && p.stage2[idx].probe) await M.focusProbeOnCanvas(p.stage2[idx].probe);
         else if (k === 'trace-probe' && traceResult && traceResult.probe) await M.focusProbeOnCanvas(traceResult.probe);
       });
     });
@@ -661,17 +765,36 @@
         if (s) await M.focusProbeOnCanvas({ id: s.probePadId || s.compId, compId: s.compId, net: s.matchedNets[0], layer: s.layer, x: s.x, y: s.y });
       });
     });
+    const commitReading = (el) => {
+      const sid = el.getAttribute('data-step');
+      const val = el.value.trim();
+      const sObj = allSteps.find((x) => x.stepId === sid);
+      const prev = getProbeRec(sid);
+      const judge = M.evaluateProbeReading(sObj, val);
+      probeStatus[sid] = judge ? { st: judge.status, val, note: judge.note } : { st: prev.st, val, note: val ? '请手动点 过/挂' : '' };
+      saveProbeStatus(p.boardName);
+      renderBringupView();
+    };
+    app.querySelectorAll('.pb-val').forEach((el) => {
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter') commitReading(el); });
+      el.addEventListener('blur', () => {
+        const prev = getProbeRec(el.getAttribute('data-step'));
+        if (el.value.trim() !== prev.val) commitReading(el);
+      });
+    });
     app.querySelectorAll('.pb-mark').forEach((btn) => {
       btn.addEventListener('click', () => {
         const sid = btn.getAttribute('data-step');
         const st = btn.getAttribute('data-st');
-        probeStatus[sid] = probeStatus[sid] === st ? '' : st;
+        const prev = getProbeRec(sid);
+        const nextSt = prev.st === st ? '' : st;
+        probeStatus[sid] = { st: nextSt, val: prev.val, note: '' };
         saveProbeStatus(p.boardName);
-        if (probeStatus[sid] === 'FAIL') {
-          const sObj = p.stage0.find((x) => x.stepId === sid) || p.stage1.find((x) => x.stepId === sid);
+        if (nextSt === 'FAIL') {
+          const sObj = p.stage0.find((x) => x.stepId === sid) || p.stage1.find((x) => x.stepId === sid) || p.stage2.find((x) => x.stepId === sid);
           if (sObj) {
-            doTrace(`${sObj.net} ${sid.startsWith('S0') ? '短路' : '没电压'}`);
-            return;
+            const q = sObj.net ? `${sObj.net} ${sid.startsWith('S0') ? '短路' : (sid.startsWith('S1') ? '没电压' : '')}`.trim() : ((sObj.targets && sObj.targets[0]) || '');
+            if (q) { doTrace(q); return; }
           }
         }
         renderBringupView();
@@ -688,7 +811,7 @@
   }
 
   document.getElementById('btnScan').addEventListener('click', scan);
-  document.getElementById('btnBom').addEventListener('click', runBomScan);
+  document.getElementById('btnBom').addEventListener('click', () => runBomScan(false));
   document.getElementById('btnBringup').addEventListener('click', openBringup);
   document.getElementById('btnAutoFix').addEventListener('click', async () => {
     if (!lastResult || !lastBoard) return;
