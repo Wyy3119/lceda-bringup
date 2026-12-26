@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.24.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.25.0.eext"
 
 
 def _find_node() -> str | None:
@@ -1038,6 +1038,53 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.ok(v24Res.findings.some(f => f.ruleId === 'MCU-02' && f.severity === 'P1' && f.nets[0] === 'NRST'), 'MCU-02 must flag floating NRST');
   assert.ok(v24Res.findings.some(f => f.ruleId === 'THM-01' && f.severity === 'P1' && f.target.includes('U1.29')), 'THM-01 must flag un-viad GND EPAD');
   assert.ok(v24Res.findings.some(f => f.ruleId === 'HS-09' && f.severity === 'P1' && f.nets.includes('PWM_OUT')), 'HS-09 must flag PWM_OUT passing under Y1');
+
+  // 23. v0.25.0: deterministic auto-fixes for THM-01 thermal via array, HS-05 45° chamfer, HS-06 stub deletion & AI prompt
+  const fixBoard25 = {
+    name: 'v25_fix',
+    components: [{ id: 'u45', designator: 'U45', name: 'CP2102', role: 'ic', x: 10, y: 10, layer: 1 }],
+    pads: [
+      { id: 'ep1', designator: 'U45', padNum: '29', net: 'GND', x: 10, y: 10, w: 3.2, h: 3.2, layer: 1, hole: 0 },
+      { id: 'sp1', designator: 'U45', padNum: '1', net: 'USB_DP', x: 20, y: 20, w: 0.6, h: 0.6, layer: 1, hole: 0 },
+    ],
+    traces: [
+      { id: 'h1', net: 'CLK_FAST', layer: 1, x1: 20, y1: 5, x2: 24, y2: 5, w: 0.2 },
+      { id: 'h2', net: 'CLK_FAST', layer: 1, x1: 24, y1: 5, x2: 24, y2: 9, w: 0.2 },
+      { id: 'sb1', net: 'USB_DP', layer: 1, x1: 20, y1: 20, x2: 23, y2: 20, w: 0.2 },
+      { id: 'sb2', net: 'USB_DP', layer: 1, x1: 23, y1: 20, x2: 25, y2: 20, w: 0.2 },
+    ],
+    vias: [], copperRegions: [], keepouts: [], outlineBbox: [0, 0, 35, 30], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+  };
+  const r25 = M.buildAuditResult(fixBoard25);
+  assert.ok(r25.findings.some(f => f.ruleId === 'THM-01'));
+  assert.ok(r25.findings.some(f => f.ruleId === 'HS-05'));
+  assert.ok(r25.findings.some(f => f.ruleId === 'HS-06'));
+  const tSpots = M.buildThermalViaSpots({ x: 10, y: 10, w: 3.2, h: 3.2, layer: 1, net: 'GND' }, fixBoard25, 5);
+  assert.strictEqual(tSpots.length, 5, '3.2x3.2 EPAD must fit 5 thermal vias');
+  let vidSeq = 0, lidSeq = 0;
+  const f25CreatedVias = [], f25CreatedLines = [], f25DeletedLines = [];
+  const mockFix25 = {
+    pcb_Drc: { check: async () => true },
+    pcb_PrimitiveVia: {
+      create: async (net, x, y) => { const id = 'tv' + (++vidSeq); f25CreatedVias.push({ id, net, x, y }); return { getState_PrimitiveId: () => id }; },
+      delete: async (ids) => { ids.forEach(id => { const i = f25CreatedVias.findIndex(v => v.id === id); if (i >= 0) f25CreatedVias.splice(i, 1); }); },
+    },
+    pcb_PrimitiveLine: {
+      create: async (net, layer, x1, y1, x2, y2) => { const id = 'nl' + (++lidSeq); f25CreatedLines.push({ id, net, layer, x1, y1, x2, y2 }); return { getState_PrimitiveId: () => id }; },
+      delete: async (ids) => { f25DeletedLines.push(...ids); },
+    },
+    pcb_PrimitivePour: { rebuildAllCopperRegions: async () => true },
+  };
+  const ai25 = M.renderAiFixPrompt(r25, fixBoard25);
+  assert.ok(ai25.includes('THM-01') && ai25.includes('HS-05') && ai25.includes('HS-06') && ai25.includes('pcb_PrimitiveLine.delete'));
+  const tx25 = await M.applyPreviewFixes(r25, fixBoard25, mockFix25);
+  assert.strictEqual(f25CreatedVias.length, 5, 'THM-01 must auto-place 5 thermal vias');
+  assert.ok(tx25.actions.some(a => a.includes('散热过孔')));
+  assert.ok(tx25.actions.some(a => a.includes('45°倒角')) && f25CreatedLines.length === 3, 'HS-05 must chamfer corner into 3 lines');
+  assert.ok(tx25.actions.some(a => a.includes('清理残桩')) && f25DeletedLines.includes('sb2'), 'HS-06 must delete dangling stub sb2');
+  // Rollback cleans everything back cleanly
+  await M.rollbackPreviewFixes(tx25, mockFix25);
+  assert.strictEqual(f25CreatedVias.length, 0, 'rollback must remove all thermal vias');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

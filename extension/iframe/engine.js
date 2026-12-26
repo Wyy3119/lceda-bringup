@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.24.0';
+  const VERSION = '0.25.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -882,6 +882,10 @@
             impact: '直角/锐角拐角造成局部线宽突增与电容突变，高速信号易产生反射与酸蚀残留风险。',
             fix: `将 ${s1.net} 拐角改为 45° 倒角或圆弧走线。`,
           });
+          Object.defineProperty(findings[findings.length - 1], '_bend', {
+            value: { s1, s2, px, py, ex1, ey1, ex2, ey2, l1, l2 },
+            enumerable: false,
+          });
         } else if (Math.min(s1.w, s2.w) > 0 && Math.max(s1.w, s2.w) / Math.min(s1.w, s2.w) >= 1.6) {
           bendSeen.add(s1.net);
           pushFinding({
@@ -938,6 +942,10 @@
             locationMm: [round2(ex), round2(ey)],
             impact: '未接焊盘/过孔的残桩相当于天线，会在特定频点引起反射谐振与 EMI 辐射。',
             fix: `删掉 ${s.net} 在 (${ex.toFixed(1)}, ${ey.toFixed(1)}) mm 处的多余残桩。`,
+          });
+          Object.defineProperty(findings[findings.length - 1], '_stubLine', {
+            value: s,
+            enumerable: false,
           });
         }
       }
@@ -1488,6 +1496,10 @@
           locationMm: [round2(p.x), round2(p.y)],
           impact: '大尺寸 GND 散热焊盘不打孔到内层/背面地平面，芯片带载发热后易过温保护或回流接地阻抗偏大。',
           fix: `在 ${des}.${p.padNum || 'EP'} 焊盘内/周边均匀打入 2~9 颗 Ø0.3 mm GND 散热过孔（注意非塞孔工艺防漏锡）。`,
+        });
+        Object.defineProperty(findings[findings.length - 1], '_thmPad', {
+          value: { x: p.x, y: p.y, w: p.w || 0, h: p.h || 0, layer: p.layer || 1, net: p.net || 'GND', des, padNum: p.padNum || 'EP' },
+          enumerable: false,
         });
       }
     }
@@ -2284,6 +2296,52 @@
     return true;
   }
 
+  function buildThermalViaSpots(tp, board, maxCount) {
+    if (!tp || !tp.w || !tp.h) return [];
+    const cap = maxCount || 5;
+    const inset = 0.55; // 0.55 mm 内缩确保 Ø0.55 mm 过孔铜环完全落在散热焊盘内
+    const dx = tp.w * 0.5 - inset;
+    const dy = tp.h * 0.5 - inset;
+    const cands = [[tp.x, tp.y]];
+    if (dx >= 0.45 && dy >= 0.45) {
+      cands.push([tp.x - dx, tp.y - dy], [tp.x + dx, tp.y - dy], [tp.x - dx, tp.y + dy], [tp.x + dx, tp.y + dy]);
+    } else if (dx >= 0.45) {
+      cands.push([tp.x - dx, tp.y], [tp.x + dx, tp.y]);
+    } else if (dy >= 0.45) {
+      cands.push([tp.x, tp.y - dy], [tp.x, tp.y + dy]);
+    }
+    const viaR = 0.275;
+    const pads = (board && board.pads) || [];
+    const vias = (board && board.vias) || [];
+    const traces = (board && board.traces) || [];
+    const placed = [];
+    for (const [cx, cy] of cands) {
+      let ok = true;
+      for (const p of pads) {
+        if (Math.abs(p.x - tp.x) < 0.05 && Math.abs(p.y - tp.y) < 0.05 && p.layer === tp.layer) continue;
+        const pr = Math.max(p.w || 0.5, p.h || 0.5, p.hole || 0) * 0.5;
+        if (dist(cx, cy, p.x, p.y) < viaR + pr + 0.25) { ok = false; break; }
+      }
+      if (!ok) continue;
+      for (const v of vias) {
+        if (dist(cx, cy, v.x, v.y) < viaR + (v.d || 0.55) * 0.5 + 0.25) { ok = false; break; }
+      }
+      if (!ok) continue;
+      for (const prev of placed) {
+        if (dist(cx, cy, prev[0], prev[1]) < 0.80) { ok = false; break; }
+      }
+      if (!ok) continue;
+      for (const t of traces) {
+        if (isGndNet(t.net)) continue;
+        if (pointToSegDist(cx, cy, t) < viaR + (t.w || 0.2) * 0.5 + 0.22) { ok = false; break; }
+      }
+      if (!ok) continue;
+      placed.push([round2(cx), round2(cy)]);
+      if (placed.length >= cap) break;
+    }
+    return placed;
+  }
+
   function findNearbyBlockers(cx, cy, radiusMm, board) {
     const netHits = new Map();
     const compHits = new Set();
@@ -2456,6 +2514,139 @@
           } catch (_) {}
         }
         if (!solved) tx.skipped.push(`HS-02 ${f.target}：已试 ${spots.length} 个候选点均冲突，未打孔`);
+      }
+    }
+
+    // 1.15 THM-01: 大面积 GND 散热焊盘内自动打散热过孔阵列（Ø0.30/0.55 mm，逐孔 DRC 门禁）
+    const thm01 = findings.filter((f) => f.ruleId === 'THM-01' && f._thmPad).slice(0, 6);
+    if (thm01.length && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.create) {
+      for (const f of thm01) {
+        const tp = f._thmPad;
+        const maxVias = Math.min(tp.w, tp.h) >= 3.0 ? 5 : 4;
+        const spots = buildThermalViaSpots(tp, board, maxVias);
+        const added = [];
+        for (const spot of spots) {
+          try {
+            const via = await api.pcb_PrimitiveVia.create(tp.net || 'GND', spot[0] / MIL_TO_MM, spot[1] / MIL_TO_MM, 0.30 / MIL_TO_MM, 0.55 / MIL_TO_MM);
+            const vid = safeGet(via, 'getState_PrimitiveId', 'primitiveId') || (typeof via === 'string' ? via : null);
+            if (!vid) continue;
+            const chk = await checkDrcCount(api);
+            if (chk && currDrcCount != null && chk.count > currDrcCount) {
+              if (api.pcb_PrimitiveVia.delete) await api.pcb_PrimitiveVia.delete([vid]);
+              tx.attempts.push(`THM-01 ${f.target} @ (${spot[0]}, ${spot[1]}): DRC ${currDrcCount}→${chk.count} 回退`);
+              continue;
+            }
+            if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+            tx.createdViaIds.push(vid);
+            added.push(spot);
+          } catch (_) {}
+        }
+        if (added.length) {
+          tx.actions.push(`[策略: 散热过孔] ${f.target} 焊盘内打 ${added.length} 颗 Ø0.30/0.55 mm ${tp.net || 'GND'} 过孔（非塞孔工艺下单请勾选「过孔盖油」防漏锡）`);
+        } else {
+          tx.skipped.push(`THM-01 ${f.target}：盘内无满足 DRC/异网间距的孔位（${spots.length} 处候选），未打孔`);
+        }
+      }
+    }
+
+    // 1.18 HS-05: 90°/锐角拐角自动切 45° 倒角（仅无焊盘/过孔拐角，DRC 门禁可完整还原）
+    const hs05Bends = findings.filter((f) => f.ruleId === 'HS-05' && f._bend).slice(0, 6);
+    if (hs05Bends.length && api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.create && api.pcb_PrimitiveLine.delete) {
+      for (const f of hs05Bends) {
+        const b = f._bend;
+        if (!b.s1.id || !b.s2.id || b.s1.isArc || b.s2.isArc || b.l1 < 0.6 || b.l2 < 0.6) {
+          tx.skipped.push(`HS-05 ${f.target}：线段过短或含圆弧，未自动倒角`);
+          continue;
+        }
+        const cornerBlocked = (board.pads || []).some((p) => dist(b.px, b.py, p.x, p.y) < Math.max(p.w || 0.5, p.h || 0.5) * 0.5 + 0.15)
+          || (board.vias || []).some((v) => dist(b.px, b.py, v.x, v.y) < (v.d || 0.55) * 0.5 + 0.15);
+        if (cornerBlocked) {
+          tx.skipped.push(`HS-05 ${f.target}：拐角压焊盘/过孔，保留原走线`);
+          continue;
+        }
+        const d = Math.min(0.45, b.l1 * 0.32, b.l2 * 0.32);
+        if (d < 0.20) continue;
+        const c1x = b.px + ((b.ex1 - b.px) / b.l1) * d, c1y = b.py + ((b.ey1 - b.py) / b.l1) * d;
+        const c2x = b.px + ((b.ex2 - b.px) / b.l2) * d, c2y = b.py + ((b.ey2 - b.py) / b.l2) * d;
+        if (!isSegClear(c1x, c1y, c2x, c2y, b.s1.layer, b.s1.net, b.s1.w, board, null, 0.18)) {
+          tx.skipped.push(`HS-05 ${f.target}：45° 倒角斜线间距不足，未改动`);
+          continue;
+        }
+        const grp = { createdViaIds: [], createdLineIds: [], deletedLines: [Object.assign({}, b.s1), Object.assign({}, b.s2)], movedComponents: [], modifiedLines: [], modifiedPours: [] };
+        try {
+          await api.pcb_PrimitiveLine.delete([b.s1.id, b.s2.id]);
+          const wMil = (b.s1.w || 0.2) / MIL_TO_MM;
+          const segDefs = [
+            [b.ex1, b.ey1, c1x, c1y],
+            [c1x, c1y, c2x, c2y],
+            [c2x, c2y, b.ex2, b.ey2],
+          ];
+          let okCreate = true;
+          for (const [xa, ya, xb, yb] of segDefs) {
+            const nl = await api.pcb_PrimitiveLine.create(b.s1.net, b.s1.layer, xa / MIL_TO_MM, ya / MIL_TO_MM, xb / MIL_TO_MM, yb / MIL_TO_MM, wMil);
+            const lid = safeGet(nl, 'getState_PrimitiveId', 'primitiveId') || (typeof nl === 'string' ? nl : null);
+            if (!lid) { okCreate = false; break; }
+            grp.createdLineIds.push(lid);
+          }
+          const chk = okCreate ? await checkDrcCount(api) : null;
+          if (!okCreate || (chk && currDrcCount != null && chk.count > currDrcCount)) {
+            await rollbackGroup(api, grp);
+            tx.attempts.push(`HS-05 ${f.target} 倒角回退${chk ? ` (DRC ${currDrcCount}→${chk.count})` : ' (图元创建失败)'}`);
+            continue;
+          }
+          if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+          tx.deletedLines.push(...grp.deletedLines);
+          tx.createdLineIds.push(...grp.createdLineIds);
+          tx.actions.push(`[策略: 45°倒角] ${b.s1.net} 拐角 @ (${round2(b.px)}, ${round2(b.py)}) mm 已切 45° 斜角（退距 ${d.toFixed(2)} mm）`);
+        } catch (_) {
+          await rollbackGroup(api, grp);
+          tx.attempts.push(`HS-05 ${f.target} 倒角异常已回退`);
+        }
+      }
+    }
+
+    // 1.19 HS-06: 删除已核实的孤立悬挂残桩 Stub（仅限 ≤ 5.0 mm 且一端已接入同网走线/焊盘/过孔的真残桩，绝不误删整段独立走线；DRC 门禁可重建还原）
+    const hs06Stubs = findings.filter((f) => f.ruleId === 'HS-06' && f._stubLine && f._stubLine.id && !f._stubLine.isArc).slice(0, 6);
+    if (hs06Stubs.length && api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.delete) {
+      const isEndAnchored = (ex, ey, st) => {
+        for (const p of (board.pads || [])) {
+          if (p.net !== st.net) continue;
+          const tol = Math.max(p.w || 0.6, p.h || 0.6) * 0.75 + 0.35;
+          if (dist(ex, ey, p.x, p.y) <= tol) return true;
+        }
+        for (const v of (board.vias || [])) {
+          if (v.net === st.net && dist(ex, ey, v.x, v.y) <= Math.max(v.d || 0.6, 0.6) + 0.35) return true;
+        }
+        for (const o of (board.traces || [])) {
+          if (o === st || o.id === st.id || o.net !== st.net || o.layer !== st.layer) continue;
+          if (pointToSegDist(ex, ey, o) <= Math.max(o.w || 0.2, st.w || 0.2, 0.25) + 0.25) return true;
+        }
+        return false;
+      };
+      for (const f of hs06Stubs) {
+        const st = f._stubLine;
+        const sLen = dist(st.x1, st.y1, st.x2, st.y2);
+        const a1 = isEndAnchored(st.x1, st.y1, st);
+        const a2 = isEndAnchored(st.x2, st.y2, st);
+        if (sLen > 5.0 || (a1 === a2)) {
+          tx.skipped.push(`HS-06 ${f.target}：长度 ${sLen.toFixed(1)} mm 或两端未形成单端支桩（防止误删整段信号线），未删除`);
+          continue;
+        }
+        const grp = { createdViaIds: [], createdLineIds: [], deletedLines: [Object.assign({}, st)], movedComponents: [], modifiedLines: [], modifiedPours: [] };
+        try {
+          await api.pcb_PrimitiveLine.delete([st.id]);
+          const chk = await checkDrcCount(api);
+          if (chk && currDrcCount != null && chk.count > currDrcCount) {
+            await rollbackGroup(api, grp);
+            tx.attempts.push(`HS-06 ${f.target} 删除残桩: DRC ${currDrcCount}→${chk.count} 已还原`);
+            continue;
+          }
+          if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+          tx.deletedLines.push(Object.assign({}, st));
+          tx.actions.push(`[策略: 清理残桩] 已删除 ${st.net} 孤立残桩（${sLen.toFixed(2)} mm）`);
+        } catch (_) {
+          await rollbackGroup(api, grp);
+        }
       }
     }
 
@@ -3002,6 +3193,22 @@
           const pick = regs.length ? spots.find((s) => regs.some((rg) => pointInRegion(s[0], s[1], rg))) : spots[0];
           const pNet = (f.nets && f.nets[0]) || 'GND';
           if (pick) execSteps.push(`// POUR-02 ${f.target}: 岛内 ${pNet} 缝合孔 @ (${pick[0]}, ${pick[1]}) mm\nawait withDrcGuard('POUR-02 ${f.target}', () => eda.pcb_PrimitiveVia.create(${JSON.stringify(pNet)}, ${(pick[0] / MIL_TO_MM).toFixed(2)}, ${(pick[1] / MIL_TO_MM).toFixed(2)}, ${(0.30 / MIL_TO_MM).toFixed(2)}, ${(0.55 / MIL_TO_MM).toFixed(2)}), (v) => eda.pcb_PrimitiveVia.delete([v.getState_PrimitiveId()]));`);
+        } else if (board && f.ruleId === 'THM-01' && f._thmPad) {
+          const spots = buildThermalViaSpots(f._thmPad, board, 5);
+          if (spots.length) {
+            const pNet = f._thmPad.net || 'GND';
+            const creates = spots.map((s) => `await withDrcGuard('THM-01 ${f.target} (${s[0]},${s[1]})', () => eda.pcb_PrimitiveVia.create(${JSON.stringify(pNet)}, ${(s[0] / MIL_TO_MM).toFixed(2)}, ${(s[1] / MIL_TO_MM).toFixed(2)}, ${(0.30 / MIL_TO_MM).toFixed(2)}, ${(0.55 / MIL_TO_MM).toFixed(2)}), (v) => eda.pcb_PrimitiveVia.delete([v.getState_PrimitiveId()]));`).join('\n');
+            execSteps.push(`// THM-01 ${f.target}: 散热焊盘 ${spots.length} 颗 ${pNet} 过孔阵列（非塞孔请勾选「过孔盖油」）\n${creates}`);
+          }
+        } else if (board && f.ruleId === 'HS-05' && f._bend && f._bend.s1.id && f._bend.s2.id) {
+          const b = f._bend;
+          const d = Math.min(0.45, b.l1 * 0.32, b.l2 * 0.32);
+          if (d >= 0.20) {
+            execSteps.push(`// HS-05 ${f.target}: 删除直角线段 ['${b.s1.id}','${b.s2.id}'] 并在退距 ${d.toFixed(2)} mm 处改画 45° 倒角（建议直接点插件「试修」一键执行）`);
+          }
+        } else if (board && f.ruleId === 'HS-06' && f._stubLine && f._stubLine.id) {
+          const st = f._stubLine;
+          execSteps.push(`// HS-06 ${f.target}: 删除孤立残桩 '${st.id}'\nawait withDrcGuard('HS-06 ${f.target}', () => eda.pcb_PrimitiveLine.delete(['${st.id}']), () => eda.pcb_PrimitiveLine.create(${JSON.stringify(st.net)}, ${st.layer}, ${(st.x1 / MIL_TO_MM).toFixed(2)}, ${(st.y1 / MIL_TO_MM).toFixed(2)}, ${(st.x2 / MIL_TO_MM).toFixed(2)}, ${(st.y2 / MIL_TO_MM).toFixed(2)}, ${((st.w || 0.2) / MIL_TO_MM).toFixed(2)}));`);
         } else if (board && f.ruleId === 'XTAL-01' && f.destMm) {
           const spots = findSafeSpotsNear(f.destMm[0], f.destMm[1], [2.2, 3.0, 3.8, 4.6], board, 1.5, null, 3);
           execSteps.push(`// XTAL-01 ${f.target}: 建议把晶振及负载电容移至 ${f.destLabel || 'MCU'} (${f.destMm[0]}, ${f.destMm[1]}) mm 旁 ${spots.length ? spots.map((s) => `(${s[0]},${s[1]})`).join(' / ') + ' mm 附近' : '空位'}（人工复核时钟包地与负载电容对称）`);
@@ -4329,6 +4536,7 @@
     buildSerpentineBump,
     findSafeSpotsNear,
     findSafeSpotNear,
+    buildThermalViaSpots,
     isViaSpotDfmClean,
     findNearbyBlockers,
     applyPreviewFixes,
