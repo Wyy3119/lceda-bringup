@@ -1,5 +1,15 @@
 # 更新日志（CHANGELOG）
 
+## v0.24.0（2026-12-26）
+- **新增 5 条原生 DRC 盲区硬核规则（经 11 块公开开源/AI `.eprj3` 真机盲测去噪）**：
+  - **`LED-01`（P0 致命）**：LED 直连电源轨与 GND（缺限流电阻，上电必烧）；11 块公开板 0 误报；
+  - **`NET-01`（双生拼错 `P1` / 单端预留 `INFO`）**：自动检测全板仅接 1 个焊盘的关键命名网络，通过编辑距离识别如 `USB_D_P ↔ USB_DP`、`I2C_SDA ↔ IIC_SDA` 拼写断开（排除 `I2C1` vs `I2C3` 仅编号差异）；
+  - **`MCU-02`（P1）**：主控复位脚（`NRST` / `CHIP_EN` / `CHIP_PU`）既无上拉又无 RC 对地电容；11 块公开板 0 误报；
+  - **`THM-01`（P1）**：IC/稳压器大面积 GND 散热焊盘（`≥ 4 mm²`）缺少接地散热过孔（在 `volti` 实机命中 `U35.29` 与 `U45.29 CP2102`）；
+  - **`HS-09`（P1）**：晶振同层或相邻层下方紧贴区域穿过异网信号线；11 块公开板 0 误报。
+- **`HS-04`（3W 串扰）按层分桶提速扩面**：单层检查上限从全局 `600` 条提升至 `1500` 条/层（`eth-bridge` 实机检出 3 处串扰风险）。
+- **`体检` 与 `降本` 新增关键词搜索框**：支持按规则编号 / 位号 / 网络 / 型号 / 立创 C 编号 / 封装即时过滤。
+
 ## v0.23.0（2026-12-26）
 - **BOM 关键电气参数抽取与直替/平替对比**：直接从嘉立创 `eda.lib_Device` 官方 `otherProperty` 提取 `Voltage Rating` / `Tolerance` / `Temperature Coefficient` / `Power` / `CPU Maximum Speed` / `Program Storage Size` / `RAM Size` / `Voltage - Supply` / `Number of I/O`，卡片与导出 CSV 同步展示参数差异，并自动高亮 **`最低供电电压收窄`（如 `STM32F103C8T6 2V~3.6V → GD32F103C8T6 2.6V~3.6V`）** 与 **电容耐压降低** 提醒。
 - **电容防降额兼容英文属性**：`parseVoltageV()` 优先读取 `otherProperty['Voltage Rating']`，再回退中文描述正则。

@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.23.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.24.0.eext"
 
 
 def _find_node() -> str | None:
@@ -995,6 +995,49 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.ok(c85Item.advisoryAlts[0].specDiff.warnings.some(w => w.includes('耐压降低')), 'advisory must carry derating warning');
   const csv23 = M.renderBomCsv(v23Rep);
   assert.ok(csv23.includes('当前关键参数') && csv23.includes('参数差异') && csv23.includes('50V'));
+
+  // 22. v0.24.0: LED-01 (P0), NET-01 (twin typo P1 vs unpaired INFO vs digit bus), MCU-02, THM-01, HS-09, HS-04 per-layer binning
+  const v24Res = M.buildAuditResult({
+    name: 'v24_defects',
+    components: [
+      { id: 'ld1', designator: 'LED1', name: 'RED_LED', role: 'led', x: 5, y: 5, layer: 1 },
+      { id: 'u1', designator: 'U1', name: 'STM32F103', role: 'ic', x: 20, y: 20, layer: 1 },
+      { id: 'y1', designator: 'Y1', name: '8MHz', role: 'crystal', x: 30, y: 20, layer: 1 },
+      { id: 'j1', designator: 'J1', name: 'CONN', role: 'connector', x: 2, y: 20, layer: 1 },
+    ],
+    pads: [
+      { id: 'lp1', designator: 'LED1', padNum: '1', net: '+3V3', x: 4.5, y: 5, w: 0.8, h: 0.8, layer: 1 },
+      { id: 'lp2', designator: 'LED1', padNum: '2', net: 'GND', x: 5.5, y: 5, w: 0.8, h: 0.8, layer: 1 },
+      { id: 'up1', designator: 'U1', padNum: '29', net: 'GND', x: 20, y: 20, w: 3.2, h: 3.2, layer: 1, hole: 0 },
+      { id: 'ur', designator: 'U1', padNum: '7', net: 'NRST', x: 18, y: 20, w: 0.5, h: 0.5, layer: 1 },
+      { id: 'udp', designator: 'U1', padNum: '11', net: 'USB_D_P', x: 18, y: 21, w: 0.5, h: 0.5, layer: 1 },
+      { id: 'jdp', designator: 'J1', padNum: '1', net: 'USB_DP', x: 2, y: 20, w: 0.8, h: 0.8, layer: 1 },
+      { id: 'jdp2', designator: 'J1', padNum: '2', net: 'USB_DP', x: 2, y: 21, w: 0.8, h: 0.8, layer: 1 },
+      { id: 'i1a', designator: 'U1', padNum: '15', net: 'I2C1_SDA', x: 18, y: 22, w: 0.5, h: 0.5, layer: 1 },
+      { id: 'i1b', designator: 'J1', padNum: '3', net: 'I2C1_SDA', x: 2, y: 22, w: 0.8, h: 0.8, layer: 1 },
+      { id: 'i3a', designator: 'U1', padNum: '16', net: 'I2C3_SDA', x: 18, y: 23, w: 0.5, h: 0.5, layer: 1 },
+      { id: 'swd', designator: 'U1', padNum: '34', net: 'SWDIO', x: 19, y: 23, w: 0.5, h: 0.5, layer: 1 },
+      { id: 'xp1', designator: 'Y1', padNum: '1', net: 'OSC_IN', x: 29.5, y: 20, w: 0.6, h: 0.6, layer: 1 },
+      { id: 'xp2', designator: 'Y1', padNum: '2', net: 'OSC_OUT', x: 30.5, y: 20, w: 0.6, h: 0.6, layer: 1 },
+    ],
+    traces: [
+      { id: 'tbad', net: 'PWM_OUT', layer: 2, x1: 26, y1: 20, x2: 34, y2: 20, w: 0.2 },
+    ],
+    vias: [],
+    copperRegions: [],
+    keepouts: [],
+    outlineBbox: [0, 0, 40, 30],
+    stackupOrder: [1, 2],
+    drc: { executed: true, count: 0 },
+  });
+  assert.ok(v24Res.findings.some(f => f.ruleId === 'LED-01' && f.severity === 'P0'), 'LED-01 must flag resistorless power-to-GND LED as P0');
+  const net01 = v24Res.findings.filter(f => f.ruleId === 'NET-01');
+  assert.ok(net01.some(f => f.severity === 'P1' && f.nets[0] === 'USB_D_P' && f.title.includes('USB_DP')), 'NET-01 must flag USB_D_P vs USB_DP typo as P1');
+  assert.ok(net01.some(f => f.severity === 'INFO' && f.nets[0] === 'I2C3_SDA'), 'I2C3_SDA vs I2C1_SDA must NOT be treated as a typo');
+  assert.ok(net01.some(f => f.severity === 'INFO' && f.nets[0] === 'SWDIO'), 'unpaired SWDIO must downgrade to INFO');
+  assert.ok(v24Res.findings.some(f => f.ruleId === 'MCU-02' && f.severity === 'P1' && f.nets[0] === 'NRST'), 'MCU-02 must flag floating NRST');
+  assert.ok(v24Res.findings.some(f => f.ruleId === 'THM-01' && f.severity === 'P1' && f.target.includes('U1.29')), 'THM-01 must flag un-viad GND EPAD');
+  assert.ok(v24Res.findings.some(f => f.ruleId === 'HS-09' && f.severity === 'P1' && f.nets.includes('PWM_OUT')), 'HS-09 must flag PWM_OUT passing under Y1');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

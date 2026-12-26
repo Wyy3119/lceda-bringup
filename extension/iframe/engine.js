@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.23.0';
+  const VERSION = '0.24.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -778,54 +778,61 @@
       }
     }
 
-    // 9. HS-04: 高速并行 3W 串扰风险（简明同层平行扫描）
+    // 9. HS-04: 高速并行 3W 串扰风险（按层分桶扫全板，避免全局 600 条截断漏检）
     const hsTraces = traces.filter((t) => hsNetSet.has(t.net) && dist(t.x1, t.y1, t.x2, t.y2) >= 0.4);
+    const hsByLayer = new Map();
+    for (const t of hsTraces) {
+      if (!hsByLayer.has(t.layer)) hsByLayer.set(t.layer, []);
+      hsByLayer.get(t.layer).push(t);
+    }
     const xtSeen = new Set();
     let xtCount = 0;
-    const capCheck = Math.min(hsTraces.length, 600);
-    for (let i = 0; i < capCheck && xtCount < 25; i++) {
-      const a = hsTraces[i];
-      const alen = dist(a.x1, a.y1, a.x2, a.y2);
-      const ux = (a.x2 - a.x1) / alen, uy = (a.y2 - a.y1) / alen;
-      const nx = -uy, ny = ux;
-      for (let j = i + 1; j < capCheck; j++) {
-        const b = hsTraces[j];
-        if (b.layer !== a.layer || b.net === a.net) continue;
-        // Skip intended diff pair partners
-        let isPartner = false;
-        for (const dp of diffPairs) {
-          if ((dp.netP === a.net && dp.netN === b.net) || (dp.netP === b.net && dp.netN === a.net)) { isPartner = true; break; }
-        }
-        if (isPartner) continue;
-        const pkey = [a.net, b.net].sort().join('\0');
-        if (xtSeen.has(pkey)) continue;
-        const blen = dist(b.x1, b.y1, b.x2, b.y2);
-        const dot = Math.abs(((b.x2 - b.x1) * ux + (b.y2 - b.y1) * uy) / blen);
-        if (dot < 0.90) continue;
-        const t0 = (b.x1 - a.x1) * ux + (b.y1 - a.y1) * uy;
-        const t1 = (b.x2 - a.x1) * ux + (b.y2 - a.y1) * uy;
-        const overlap = Math.min(alen, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1));
-        if (overlap < 3.0) continue;
-        const d0 = Math.abs((b.x1 - a.x1) * nx + (b.y1 - a.y1) * ny);
-        const d1 = Math.abs((b.x2 - a.x1) * nx + (b.y2 - a.y1) * ny);
-        const gap = (d0 + d1) / 2;
-        const req3w = 3.0 * Math.max(a.w, b.w, 0.12);
-        if (gap < req3w && gap > 0.05) {
-          xtSeen.add(pkey);
-          xtCount++;
-          pushFinding({
-            ruleId: 'HS-04',
-            severity: 'P1',
-            category: 'highspeed',
-            isHighSpeed: true,
-            title: `高速线 ${a.net} ↔ ${b.net} 并行间距不足 3W`,
-            target: `${a.net} / ${b.net}`,
-            nets: [a.net, b.net],
-            targetPids: [a.id, b.id],
-            locationMm: [round2((a.x1 + a.x2) / 2), round2((a.y1 + a.y2) / 2)],
-            impact: `同层并行 ${overlap.toFixed(1)} mm、中心距 ${gap.toFixed(2)} mm < ${req3w.toFixed(2)} mm（3W），易发生邻道串扰误触发。`,
-            fix: `拉开 ${a.net} 与 ${b.net} 间距至 ≥ ${req3w.toFixed(2)} mm，或缩短并行耦合段 / 中间包地。`,
-          });
+    for (const [, layerList] of hsByLayer.entries()) {
+      const capCheck = Math.min(layerList.length, 1500);
+      for (let i = 0; i < capCheck && xtCount < 25; i++) {
+        const a = layerList[i];
+        const alen = dist(a.x1, a.y1, a.x2, a.y2);
+        const ux = (a.x2 - a.x1) / alen, uy = (a.y2 - a.y1) / alen;
+        const nx = -uy, ny = ux;
+        for (let j = i + 1; j < capCheck; j++) {
+          const b = layerList[j];
+          if (b.net === a.net) continue;
+          // Skip intended diff pair partners
+          let isPartner = false;
+          for (const dp of diffPairs) {
+            if ((dp.netP === a.net && dp.netN === b.net) || (dp.netP === b.net && dp.netN === a.net)) { isPartner = true; break; }
+          }
+          if (isPartner) continue;
+          const pkey = [a.net, b.net].sort().join('\0');
+          if (xtSeen.has(pkey)) continue;
+          const blen = dist(b.x1, b.y1, b.x2, b.y2);
+          const dot = Math.abs(((b.x2 - b.x1) * ux + (b.y2 - b.y1) * uy) / blen);
+          if (dot < 0.90) continue;
+          const t0 = (b.x1 - a.x1) * ux + (b.y1 - a.y1) * uy;
+          const t1 = (b.x2 - a.x1) * ux + (b.y2 - a.y1) * uy;
+          const overlap = Math.min(alen, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1));
+          if (overlap < 3.0) continue;
+          const d0 = Math.abs((b.x1 - a.x1) * nx + (b.y1 - a.y1) * ny);
+          const d1 = Math.abs((b.x2 - a.x1) * nx + (b.y2 - a.y1) * ny);
+          const gap = (d0 + d1) / 2;
+          const req3w = 3.0 * Math.max(a.w, b.w, 0.12);
+          if (gap < req3w && gap > 0.05) {
+            xtSeen.add(pkey);
+            xtCount++;
+            pushFinding({
+              ruleId: 'HS-04',
+              severity: 'P1',
+              category: 'highspeed',
+              isHighSpeed: true,
+              title: `高速线 ${a.net} ↔ ${b.net} 并行间距不足 3W`,
+              target: `${a.net} / ${b.net}`,
+              nets: [a.net, b.net],
+              targetPids: [a.id, b.id],
+              locationMm: [round2((a.x1 + a.x2) / 2), round2((a.y1 + a.y2) / 2)],
+              impact: `同层并行 ${overlap.toFixed(1)} mm、中心距 ${gap.toFixed(2)} mm < ${req3w.toFixed(2)} mm（3W），易发生邻道串扰误触发。`,
+              fix: `拉开 ${a.net} 与 ${b.net} 间距至 ≥ ${req3w.toFixed(2)} mm，或缩短并行耦合段 / 中间包地。`,
+            });
+          }
         }
       }
     }
@@ -1331,6 +1338,200 @@
         impact: '同网过孔扎堆或铜环重叠可能引起孔壁破孔/阻焊剥落，建议拉开中心距。',
         fix: `建议把 (${s0.x}, ${s0.y}) mm 附近的相邻过孔拉开至边缘间距 ≥ 0.25 mm。`,
       });
+    }
+
+    // 17. LED-01: 普通贴片/直插 LED 直连电源轨与 GND（缺限流电阻，上电必烧，P0 致命）
+    for (const c of comps) {
+      if (c.role !== 'led') continue;
+      const meta = `${c.name || ''} ${c.mpn || ''} ${c.value || ''} ${c.footprint || ''}`;
+      if (/WS2812|SK6812|APA102|RGB.?IC|BUILTIN|内置电阻|\b(5V|12V|24V)\b/i.test(meta)) continue;
+      const ns = Array.from(compNets.get(c.designator) || []).filter(Boolean);
+      const cp = padsByDes.get(c.designator) || [];
+      if (cp.length > 2 || ns.length !== 2) continue;
+      const pNet = ns.find(isPowerNet);
+      const gNet = ns.find(isGndNet);
+      if (pNet && gNet) {
+        pushFinding({
+          ruleId: 'LED-01',
+          severity: 'P0',
+          category: 'power',
+          title: `LED ${c.designator} 直连 ${pNet} 与 ${gNet}（缺限流电阻）`,
+          target: c.designator,
+          nets: [pNet, gNet],
+          targetPids: pidsForDes([c.designator]),
+          locationMm: [round2(c.x), round2(c.y)],
+          impact: '普通 LED 正向压降仅约 1.8~3.2 V，直挂电源轨无电阻限流会在上电瞬间过流烧毁，甚至拉垮电源轨。',
+          fix: `在 ${c.designator} 与 ${pNet}（或 ${gNet}）之间串联一颗限流电阻（如 3.3V 用 330Ω~1kΩ，5V 用 1kΩ~2.2kΩ）。`,
+        });
+      }
+    }
+
+    // 18. NET-01: 关键命名网络仅连接 1 个焊盘（防重命名拼错断开，原生 DRC 易漏报）
+    const RE_CRIT_SINGLE_NET = /(^|[_-])(I2C\d*|IIC\d*|SDA|SCL|SPI\d*|MOSI|MISO|SCK|SCLK|UART\d*|USART\d*|TXD?|RXD?|USB|DP|DM|D[+-]|CC[12]|CAN|RS485|485|SWDIO|SWCLK|SWO|JTAG|NRST|NRESET|RST_N|BOOT\d*|VBUS|3V3|3\.3V|V3P3|5V|12V|24V|1V8|VBAT|VSYS|XTAL|OSC|HSE|LSE)([_-]|\d|$)/i;
+    const RE_SKIP_SINGLE_NET = /^(NC|DNC|N\.C\.|FREE|UNUSED|SPARE|TEST|TP|ANT|\$)/i;
+    const normNetKey = (n) => String(n || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const singleNetHits = [];
+    const multiPadNets = [];
+    const netPadCount = new Map();
+    for (const p of pads) {
+      const des = p.designator || p.des || '';
+      if (!des || des === 'BOARD' || /^(MH|H|MNT|FID|HOLE)\d*$/i.test(des) || !p.net) continue;
+      if (!netPadCount.has(p.net)) netPadCount.set(p.net, []);
+      netPadCount.get(p.net).push(p);
+    }
+    for (const [net, ps] of netPadCount.entries()) {
+      if (ps.length >= 2) multiPadNets.push(net);
+    }
+    for (const [net, ps] of netPadCount.entries()) {
+      if (ps.length !== 1) continue;
+      if (RE_SKIP_SINGLE_NET.test(net) || isGndNet(net)) continue;
+      if (!RE_CRIT_SINGLE_NET.test(net)) continue;
+      const p0 = ps[0];
+      const des0 = p0.designator || p0.des || '';
+      if (/^TP\d*/i.test(des0)) continue;
+      // 寻找最可能的拼写相近双生网络（如 USB_DP vs USB_D_P、I2C_SDA vs IIC_SDA；排除 I2C1 vs I2C3 仅编号不同）
+      const nk = normNetKey(net);
+      const isLikelyTypoTwin = (a, b) => {
+        if (a === b) return true;
+        if (a.length < 5 || b.length < 5 || Math.abs(a.length - b.length) > 1) return false;
+        let i = 0, j = 0, diffs = 0, diffDigitOnly = false;
+        while (i < a.length && j < b.length) {
+          if (a[i] === b[j]) { i++; j++; continue; }
+          diffs++;
+          if (diffs > 1) return false;
+          if (a.length === b.length) {
+            if (/\d/.test(a[i]) && /\d/.test(b[j])) diffDigitOnly = true;
+            i++; j++;
+          } else if (a.length > b.length) i++;
+          else j++;
+        }
+        if (i < a.length || j < b.length) diffs++;
+        return diffs === 1 && !diffDigitOnly;
+      };
+      const twin = multiPadNets.find((m) => m !== net && isLikelyTypoTwin(nk, normNetKey(m))) || '';
+      singleNetHits.push({ net, pad: p0, twin });
+    }
+    // 优先展示命中双生拼写错误的 P1 项，再补最多 4 条普通单端 INFO 提示
+    singleNetHits.sort((a, b) => (b.twin ? 1 : 0) - (a.twin ? 1 : 0));
+    for (const sh of singleNetHits.slice(0, 4)) {
+      const des0 = sh.pad.designator || sh.pad.des || 'PAD';
+      pushFinding({
+        ruleId: 'NET-01',
+        severity: sh.twin ? 'P1' : 'INFO',
+        category: sh.twin ? 'interface' : 'dft',
+        title: sh.twin
+          ? `关键网络 ${sh.net} 疑似拼写断开（与 ${sh.twin} 相近）`
+          : `单端悬空网络 ${sh.net}（仅接 ${des0}.${sh.pad.padNum || '?'}）`,
+        target: `${sh.net} @ ${des0}.${sh.pad.padNum || '?'}`,
+        nets: [sh.net],
+        targetPids: sh.pad.id ? [sh.pad.id] : [],
+        locationMm: [round2(sh.pad.x), round2(sh.pad.y)],
+        impact: sh.twin
+          ? `疑似与同板网络 ${sh.twin} 命名不一致导致断开！嘉立创原生 DRC 认为单端网络合法，不会报错，焊完直接断路。`
+          : '该命名网络全板仅连 1 个焊盘（如刻意预留给飞线/排针可忽略；否则可能漏连）。原生 DRC 不会报错。',
+        fix: sh.twin
+          ? `核对原理图：确认 ${des0}.${sh.pad.padNum || '?'} 是否应改名为 ${sh.twin}（若故意分开请忽略）。`
+          : `核对原理图中 ${sh.net} 是否漏接排针/对端；如暂不使用可改标 NC 或加注丝印。`,
+      });
+    }
+
+    // 19. MCU-02: 主控复位脚（NRST / CHIP_EN / CHIP_PU）悬空无上拉与 RC 电容
+    const RE_MCU_RST = /^(?:MCU_|STM_|ESP_|SYS_|CPU_)?(NRST|NRESET|RST_N|RESET_N|CHIP_EN|CHIP_PU)$/i;
+    for (const net of Array.from(allNets).sort()) {
+      if (!RE_MCU_RST.test(net)) continue;
+      const onIc = comps.some((c) => c.role === 'ic' && compNets.get(c.designator) && compNets.get(c.designator).has(net));
+      if (!onIc) continue;
+      const hasPullup = resistors.some((r) => r.nets.has(net) && Array.from(r.nets).some(isPowerNet));
+      const hasGndCap = capacitors.some((cp) => cp.nets.has(net) && Array.from(cp.nets).some(isGndNet));
+      if (!hasPullup && !hasGndCap) {
+        pushFinding({
+          ruleId: 'MCU-02',
+          severity: 'P1',
+          category: 'mcu',
+          title: `主控复位脚 ${net} 缺少外部上拉/RC 滤波`,
+          target: net,
+          nets: [net],
+          targetPids: pidsForNets([net], 6),
+          locationMm: firstLocForNet(net),
+          impact: '复位脚既无外部上拉也无对地去耦电容，虽部分芯片内置弱上拉，但受干扰/ESD 易发生随机莫名复位。',
+          fix: `建议在 ${net} 补加 10 kΩ 上拉到主控供电轨及 100 nF 瓷片电容到 GND（参考芯片手册复位电路）。`,
+        });
+      }
+    }
+
+    // 20. THM-01: 功率/IC 底部散热地焊盘（EPAD，≥ 4.0 mm²）缺少接地散热过孔
+    const thmSeen = new Set();
+    for (const p of pads) {
+      if (p.hole && p.hole > 0) continue;
+      if (p.layer !== 1 && p.layer !== 2) continue;
+      if (!isGndNet(p.net)) continue;
+      const area = (p.w || 0) * (p.h || 0);
+      if (area < 4.0) continue;
+      const des = p.designator || p.des || '';
+      const comp = compByDes.get(des);
+      if (!comp || (comp.role !== 'ic' && comp.role !== 'regulator')) continue;
+      const key = `${des}:${p.padNum || ''}`;
+      if (thmSeen.has(key)) continue;
+      const hw = (p.w || 0) * 0.5 + 0.35;
+      const hh = (p.h || 0) * 0.5 + 0.35;
+      const hitVias = gndVias.filter((v) => Math.abs(v.x - p.x) <= hw && Math.abs(v.y - p.y) <= hh);
+      if (!hitVias.length) {
+        thmSeen.add(key);
+        pushFinding({
+          ruleId: 'THM-01',
+          severity: 'P1',
+          category: 'power',
+          title: `散热焊盘 ${des}.${p.padNum || 'EP'}（${(p.w || 0).toFixed(1)}×${(p.h || 0).toFixed(1)} mm）未打接地过孔`,
+          target: `${des}.${p.padNum || 'EP'}`,
+          nets: [p.net],
+          targetPids: p.id ? [p.id] : pidsForDes([des]),
+          locationMm: [round2(p.x), round2(p.y)],
+          impact: '大尺寸 GND 散热焊盘不打孔到内层/背面地平面，芯片带载发热后易过温保护或回流接地阻抗偏大。',
+          fix: `在 ${des}.${p.padNum || 'EP'} 焊盘内/周边均匀打入 2~9 颗 Ø0.3 mm GND 散热过孔（注意非塞孔工艺防漏锡）。`,
+        });
+      }
+    }
+
+    // 21. HS-09: 晶振下方/紧贴区域穿过异网信号线（抑制起振干扰与耦合）
+    for (const c of comps) {
+      if (c.role !== 'crystal') continue;
+      const xNets = compNets.get(c.designator) || new Set();
+      const adjLayers = new Set([c.layer || 1]);
+      if (stackupOrder.length && stackupOrder.includes(c.layer || 1)) {
+        const idx = stackupOrder.indexOf(c.layer || 1);
+        if (idx > 0) adjLayers.add(stackupOrder[idx - 1]);
+        if (idx + 1 < stackupOrder.length) adjLayers.add(stackupOrder[idx + 1]);
+      } else {
+        adjLayers.add((c.layer || 1) === 1 ? 2 : 1);
+      }
+      const offenders = [];
+      const offNets = new Set();
+      for (const s of traces) {
+        if (!adjLayers.has(s.layer) || !s.net || isGndNet(s.net) || xNets.has(s.net)) continue;
+        if (pointToSegDist(c.x, c.y, s) <= 1.0) {
+          if (!offNets.has(s.net)) {
+            offNets.add(s.net);
+            offenders.push(s);
+          }
+          if (offenders.length >= 4) break;
+        }
+      }
+      if (offenders.length) {
+        const listNets = Array.from(offNets);
+        pushFinding({
+          ruleId: 'HS-09',
+          severity: 'P1',
+          category: 'highspeed',
+          isHighSpeed: true,
+          title: `晶振 ${c.designator} 下方/紧贴区域穿过异网线 ${listNets.slice(0, 3).join('、')}`,
+          target: `${c.designator} 周边 (${listNets.slice(0, 2).join('/')})`,
+          nets: listNets.slice(0, 4),
+          targetPids: pidsForDes([c.designator]).concat(offenders.map((x) => x.id).filter(Boolean)),
+          locationMm: [round2(c.x), round2(c.y)],
+          impact: '高频晶振下方或紧贴区走无关信号/电源线，容易引入开关噪声导致起振抖动或把时钟辐射耦合到整板。',
+          fix: `将 ${listNets.slice(0, 3).join('、')} 绕开 ${c.designator} 本体下方至少 1~1.5 mm，并保持晶振投影区完整地平面。`,
+        });
+      }
     }
 
     // Score calculation (honest, clear, non-collapsed)

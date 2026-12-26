@@ -222,6 +222,8 @@
   let traceQuery = '';
   let probeStatus = {};
   let activeFilter = 'ALL';
+  let auditQuery = '';
+  let bomQuery = '';
 
   function getProbeRec(id) {
     const v = probeStatus[id];
@@ -275,11 +277,15 @@
 
   function filteredFindings() {
     if (!lastResult) return [];
-    const list = lastResult.findings;
-    if (activeFilter === 'P0') return list.filter((f) => f.severity === 'P0');
-    if (activeFilter === 'P1') return list.filter((f) => f.severity === 'P1');
-    if (activeFilter === 'HS') return list.filter((f) => f.isHighSpeed);
-    if (activeFilter === 'DFT') return list.filter((f) => f.category === 'dft');
+    let list = lastResult.findings;
+    if (activeFilter === 'P0') list = list.filter((f) => f.severity === 'P0');
+    else if (activeFilter === 'P1') list = list.filter((f) => f.severity === 'P1');
+    else if (activeFilter === 'HS') list = list.filter((f) => f.isHighSpeed);
+    else if (activeFilter === 'DFT') list = list.filter((f) => f.category === 'dft');
+    const q = auditQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((f) => `${f.ruleId} ${f.title} ${f.target} ${(f.nets || []).join(' ')} ${f.impact} ${f.fix}`.toLowerCase().includes(q));
+    }
     return list;
   }
 
@@ -359,6 +365,7 @@
         <span>P0 ${r.counts.p0} · P1 ${r.counts.p1} · 高速 ${r.counts.hs}</span>
       </div>
       <div class="filters">${filtersHtml}</div>
+      <div style="margin-bottom:8px"><input id="auditSearch" type="text" value="${esc(auditQuery)}" placeholder="搜索规则 / 位号 / 网络，如：LED-01、NET-01、U1、3V3" style="width:100%;padding:6px 10px;border:1px solid #CBD5E1;border-radius:8px;font-size:12px" /></div>
       <div class="list">${cardsHtml}</div>
       <div class="foot">纯本地运行 · 不上传图纸 · 仅做几何防呆，不编造假阻抗数值${r.stats.planeCheckActive ? '' : ' · 未检测到地铜皮（跨分割检查已跳过）'} · v${esc(r.version)}</div>
     `;
@@ -378,6 +385,16 @@
     const btnDismiss = document.getElementById('btnDismissTx');
     if (btnDismiss) btnDismiss.addEventListener('click', () => { pendingTx = null; render(); });
 
+    const aSearch = document.getElementById('auditSearch');
+    if (aSearch) {
+      aSearch.addEventListener('input', () => {
+        auditQuery = aSearch.value;
+        const pos = aSearch.selectionStart;
+        render();
+        const el = document.getElementById('auditSearch');
+        if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+      });
+    }
     app.querySelectorAll('.pill').forEach((el) => {
       el.addEventListener('click', () => {
         activeFilter = el.getAttribute('data-filter');
@@ -475,7 +492,11 @@
       ['extended_no_alt', `扩展库 (${b.items.filter((x) => x.status === 'extended_no_alt').length})`],
       ['basic_ok', `基础库 (${b.basicCount})`],
     ].map(([k, lbl]) => `<span class="pill bom-pill ${bomFilter === k ? 'active' : ''}" data-bf="${k}">${esc(lbl)}</span>`).join('');
-    const shownItems = bomFilter === 'ALL' ? b.items : b.items.filter((x) => x.status === bomFilter);
+    const bq = bomQuery.trim().toLowerCase();
+    let shownItems = bomFilter === 'ALL' ? b.items : b.items.filter((x) => x.status === bomFilter);
+    if (bq) {
+      shownItems = shownItems.filter((it) => `${it.displayName} ${it.currentSupplierId} ${it.pkg} ${it.designators.join(' ')} ${(it.swapCandidate && it.swapCandidate.supplierId) || ''} ${(it.swapCandidate && it.swapCandidate.mpn) || ''}`.toLowerCase().includes(bq));
+    }
     const cards = shownItems.length ? shownItems.map((it) => {
       const idx = b.items.indexOf(it);
       const [, badgeTxt, fg, bg] = clsMap[it.status] || ['INFO', it.status, '#475569', '#F1F5F9'];
@@ -530,6 +551,7 @@
         <button id="btnBackAudit" style="background:#fff;color:#0F172A">返回体检</button>
       </div>
       <div class="filters">${bomFilters}</div>
+      <div style="margin-bottom:8px"><input id="bomSearch" type="text" value="${esc(bomQuery)}" placeholder="搜索型号 / 位号 / C 编号 / 封装，如：STM32、C10、0402" style="width:100%;padding:6px 10px;border:1px solid #CBD5E1;border-radius:8px;font-size:12px" /></div>
       ${(b.consolidateTips && b.consolidateTips.length) ? `<div class="review-bar"><div class="rb-hd">📦 BOM 合单省料盘提示</div><ul>${b.consolidateTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''}
       <div class="list">${cards}</div>
       ${b.truncatedGroups ? `<div class="foot">本次优先核验前 ${b.totalGroups} 种物料，另有 ${b.truncatedGroups} 种未展开。</div>` : ''}
@@ -548,6 +570,16 @@
         app.innerHTML = `<div class="status" style="color:#DC2626">批量试换失败：${esc(err && err.message ? err.message : String(err))}</div>`;
       }
     });
+    const bSearch = document.getElementById('bomSearch');
+    if (bSearch) {
+      bSearch.addEventListener('input', () => {
+        bomQuery = bSearch.value;
+        const pos = bSearch.selectionStart;
+        renderBomView();
+        const el = document.getElementById('bomSearch');
+        if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (_) {} }
+      });
+    }
     app.querySelectorAll('.bom-pill').forEach((el) => {
       el.addEventListener('click', () => {
         bomFilter = el.getAttribute('data-bf');
