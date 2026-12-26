@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.22.0';
+  const VERSION = '0.23.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -3057,10 +3057,91 @@
   }
 
   function parseVoltageV(desc) {
-    const m = String(desc || '').match(/(?:额定电压|工作电压|耐压)\s*[:：]\s*(\d+(?:\.\d+)?)\s*(K?V)/i);
+    const s = String(desc || '').trim();
+    if (!s) return null;
+    let m = s.match(/(?:额定电压|工作电压|耐压)\s*[:：]\s*(\d+(?:\.\d+)?)\s*(K?V)/i);
+    if (!m) m = s.match(/^(\d+(?:\.\d+)?)\s*(K?V)$/i);
     if (!m) return null;
     const v = parseFloat(m[1]);
     return /KV/i.test(m[2]) ? v * 1000 : v;
+  }
+
+  function extractKeySpecs(op, description) {
+    const o = op || {};
+    const specs = {};
+    const pick = (k) => String(o[k] || '').trim();
+    const voltRating = pick('Voltage Rating');
+    if (voltRating) specs.voltage = voltRating;
+    else {
+      const m = String(description || '').match(/(?:额定电压|工作电压|耐压)\s*[:：]\s*([^;；\s]+)/);
+      if (m) specs.voltage = m[1].trim();
+    }
+    const tol = pick('Tolerance');
+    if (tol) specs.tolerance = tol;
+    const tc = pick('Temperature Coefficient');
+    if (tc) specs.tempCoeff = tc;
+    const pwr = pick('Power(Watts)') || pick('Power');
+    if (pwr) specs.power = pwr;
+    const cpuSpeed = pick('CPU Maximum Speed');
+    if (cpuSpeed) specs.cpuSpeed = cpuSpeed;
+    const flash = pick('Program Storage Size');
+    if (flash) specs.flash = flash;
+    const ram = pick('RAM Size');
+    if (ram) specs.ram = ram;
+    const vcc = pick('Voltage - Supply');
+    if (vcc) specs.supply = vcc;
+    const io = pick('Number of I/O');
+    if (io) specs.io = io;
+    const temp = pick('Operating Temperature');
+    if (temp) specs.temp = temp;
+    const parts = [];
+    if (specs.cpuSpeed) parts.push(specs.cpuSpeed);
+    if (specs.flash) parts.push(`Flash ${specs.flash}`);
+    if (specs.ram) parts.push(`RAM ${specs.ram}`);
+    if (specs.supply) parts.push(specs.supply);
+    if (specs.io) parts.push(`${specs.io} IO`);
+    if (specs.voltage && !specs.supply) parts.push(specs.voltage);
+    if (specs.tolerance) parts.push(specs.tolerance);
+    if (specs.tempCoeff) parts.push(specs.tempCoeff);
+    if (specs.power) parts.push(specs.power);
+    if (specs.temp && !specs.cpuSpeed && !specs.voltage) parts.push(specs.temp);
+    specs.summary = parts.join(' · ');
+    return specs;
+  }
+
+  function parseMinSupplyV(s) {
+    const m = String(s || '').match(/(\d+(?:\.\d+)?)\s*V/i);
+    return m ? parseFloat(m[1]) : null;
+  }
+
+  function buildSpecDiff(cur, alt) {
+    if (!cur || !alt) return { summary: '', warnings: [] };
+    const cs = cur.specs || {}, as = alt.specs || {};
+    const diffs = [], warnings = [];
+    const cmp = (key, label) => {
+      if (cs[key] && as[key] && cs[key].replace(/\s+/g, '') !== as[key].replace(/\s+/g, '')) {
+        diffs.push(`${label} ${cs[key]}→${as[key]}`);
+      }
+    };
+    cmp('cpuSpeed', '主频');
+    cmp('flash', 'Flash');
+    cmp('ram', 'RAM');
+    cmp('supply', '供电');
+    cmp('voltage', '耐压');
+    cmp('tolerance', '精度');
+    cmp('tempCoeff', '温漂');
+    cmp('power', '功率');
+    if (cs.supply && as.supply) {
+      const cMin = parseMinSupplyV(cs.supply), aMin = parseMinSupplyV(as.supply);
+      if (cMin != null && aMin != null && aMin > cMin + 0.05) {
+        warnings.push(`最低供电电压收窄（${cs.supply} → ${as.supply}）`);
+      }
+    }
+    if (cs.voltage && as.voltage) {
+      const cv = parseVoltageV(cs.voltage), av = parseVoltageV(as.voltage);
+      if (cv != null && av != null && av < cv) warnings.push(`耐压降低（${cv}V → ${av}V）`);
+    }
+    return { summary: diffs.join(' · '), warnings };
   }
 
   function extractLedColor(text) {
@@ -3085,6 +3166,7 @@
     const val = String(op.Value || op.value || '').trim();
     const ds = String(op.Datasheet || '').trim();
     const desc = String(dev.description || op.Description || '').trim();
+    const specs = extractKeySpecs(op, desc);
     return {
       uuid: dev.uuid || '',
       libraryUuid: dev.libraryUuid || '',
@@ -3099,6 +3181,7 @@
       value: val,
       datasheet: ds,
       description: desc.slice(0, 90),
+      specs,
     };
   }
 
@@ -3186,6 +3269,25 @@
       }
       return [];
     };
+
+    // 并发预取全部已知 C 编号与常用基础库候选，大板扫描可提速约 3–5×（纯官方 searchByProperties 接口）
+    const prefetchIds = new Set();
+    for (const g of list) {
+      if (/^C\d+$/.test(g.supplierId)) prefetchIds.add(g.supplierId);
+      const normPkg = g.pkg || '';
+      if ((g.role === 'resistor' || g.role === 'capacitor') && normPkg) {
+        const pv = normalizePassiveVal(g.value || g.name);
+        const kid = pv ? VERIFIED_BASIC_PASSIVES[`${normPkg}|${pv}`] : null;
+        if (kid) prefetchIds.add(kid);
+      }
+    }
+    if (prefetchIds.size >= 2 && api.lib_Device.searchByProperties) {
+      const pArr = Array.from(prefetchIds);
+      const CONC = 6;
+      for (let i = 0; i < pArr.length; i += CONC) {
+        await Promise.all(pArr.slice(i, i + CONC).map((code) => lookupByC(code)));
+      }
+    }
 
     for (let gi = 0; gi < list.length; gi++) {
       const g = list[gi];
@@ -3280,11 +3382,11 @@
             if (best) advisoryAlts.push(best);
           }
         }
-        // 3. 电容耐压防降额护卫：若原电容额定电压高于候选（如 50V → 16V），降级为只读核对建议，绝不直接一键替换！
+        // 3. 电容耐压防降额护卫：优先读取结构化 otherProperty['Voltage Rating']，兼容中文描述
         let deratingNote = '';
         if (swapCand && g.role === 'capacitor' && cur) {
-          const vCur = parseVoltageV(cur.description);
-          const vAlt = parseVoltageV(swapCand.description);
+          const vCur = parseVoltageV((cur.specs && cur.specs.voltage) || cur.description);
+          const vAlt = parseVoltageV((swapCand.specs && swapCand.specs.voltage) || swapCand.description);
           if (vCur != null && vAlt != null && vAlt < vCur) {
             deratingNote = `⚠️ 耐压降额提醒：原件额定 ${vCur}V，基础库候选 ${swapCand.supplierId} 为 ${vAlt}V。请先确认所在电源轨电压 ≤ ${vAlt}V 且无需高压/车规裕量后再手动替换！`;
             advisoryAlts.unshift(swapCand);
@@ -3315,6 +3417,8 @@
         }
       }
 
+      const swapDiff = (cur && swapCand) ? buildSpecDiff(cur, swapCand) : null;
+      const advisoryWithDiff = advisoryAlts.map((a) => Object.assign({}, a, { specDiff: cur ? buildSpecDiff(cur, a) : { summary: '', warnings: [] } }));
       items.push({
         key: g.key,
         designators: g.designators,
@@ -3326,8 +3430,8 @@
         current: cur,
         status,
         note,
-        swapCandidate: swapCand,
-        advisoryAlts,
+        swapCandidate: swapCand ? Object.assign({}, swapCand, { specDiff: swapDiff || { summary: '', warnings: [] } }) : null,
+        advisoryAlts: advisoryWithDiff,
       });
     }
 
@@ -3370,10 +3474,11 @@
 
   function renderBomCsv(bomReport) {
     const csvEsc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
-    const header = ['位号', '数量', '封装', '当前型号', '当前立创编号', '库类别', '状态', '推荐平替编号', '推荐型号', '推荐库类别', '核对说明', '规格书'];
+    const header = ['位号', '数量', '封装', '当前型号', '当前立创编号', '库类别', '当前关键参数', '状态', '推荐平替编号', '推荐型号', '推荐库类别', '参数差异', '核对说明', '规格书'];
     const rows = [header.map(csvEsc).join(',')];
     for (const it of (bomReport.items || [])) {
       const alt = it.swapCandidate || (it.advisoryAlts && it.advisoryAlts[0]) || null;
+      const diffTxt = alt && alt.specDiff ? [alt.specDiff.summary, ...(alt.specDiff.warnings || [])].filter(Boolean).join('；') : '';
       rows.push([
         it.designators.join(' '),
         it.qty,
@@ -3381,10 +3486,12 @@
         it.displayName,
         it.currentSupplierId,
         it.current ? it.current.partClassLabel : '未命中',
+        it.current && it.current.specs ? it.current.specs.summary : '',
         it.status,
         alt ? alt.supplierId : '',
         alt ? alt.mpn : '',
         alt ? alt.partClassLabel : '',
+        diffTxt,
         it.note,
         alt ? (alt.datasheet || '') : (it.current ? (it.current.datasheet || '') : ''),
       ].map(csvEsc).join(','));
@@ -4029,6 +4136,8 @@
     normalizePkg,
     normalizePassiveVal,
     parseVoltageV,
+    extractKeySpecs,
+    buildSpecDiff,
     ringAreaMm2,
     regionAreaMm2,
     isGndElementConnectedToRegion,

@@ -482,16 +482,23 @@
       const curTxt = it.current
         ? `${it.current.supplierId || '无C号'} · ${it.current.partClassLabel}${it.current.mfr ? ' · ' + it.current.mfr : ''}`
         : (it.currentSupplierId ? `${it.currentSupplierId} · 未命中` : '缺立创 C 编号');
+      const curSpec = (it.current && it.current.specs && it.current.specs.summary)
+        ? `<div class="row" style="color:#475569;font-size:11px"><b>关键参数：</b>${esc(it.current.specs.summary)}</div>`
+        : '';
       let altHtml = '';
       if (it.swapCandidate) {
         const sc = it.swapCandidate;
         const ds = sc.datasheet ? ` · <a class="bom-ext-link" href="${esc(sc.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
-        altHtml = `<div class="row"><b>推荐直替：</b><span style="color:#059669;font-weight:700">${esc(sc.supplierId)}</span> ${esc(sc.mpn)}（${esc(sc.pkg || it.pkg)} · 基础库${sc.mfr ? ' · ' + esc(sc.mfr) : ''}）${ds}</div>
+        const diffS = (sc.specDiff && sc.specDiff.summary) ? `<div class="row" style="font-size:11px;color:#0F766E"><b>参数差异：</b>${esc(sc.specDiff.summary)}</div>` : '';
+        const diffW = (sc.specDiff && sc.specDiff.warnings && sc.specDiff.warnings.length) ? `<div class="row" style="font-size:11px;color:#B45309"><b>⚠️ 注意：</b>${esc(sc.specDiff.warnings.join('；'))}</div>` : '';
+        altHtml = `<div class="row"><b>推荐直替：</b><span style="color:#059669;font-weight:700">${esc(sc.supplierId)}</span> ${esc(sc.mpn)}（${esc(sc.pkg || it.pkg)} · 基础库${sc.mfr ? ' · ' + esc(sc.mfr) : ''}）${ds}</div>${diffS}${diffW}
           <div style="margin-top:6px"><button class="save-btn btn-swap-bom" data-idx="${idx}">⚡ 试换基础库（同封装）</button></div>`;
       } else if (it.advisoryAlts && it.advisoryAlts.length) {
         altHtml = it.advisoryAlts.map((a) => {
           const ds = a.datasheet ? ` · <a class="bom-ext-link" href="${esc(a.datasheet)}" target="_blank" style="color:#2563EB">规格书</a>` : '';
-          return `<div class="row"><b>参考平替：</b>${esc(a.supplierId)} ${esc(a.mpn)}（${esc(a.pkg)} · ${esc(a.partClassLabel)}）${ds}</div>`;
+          const dTxt = (a.specDiff && a.specDiff.summary) ? ` <span style="color:#475569;font-size:11px">｜${esc(a.specDiff.summary)}</span>` : '';
+          const wTxt = (a.specDiff && a.specDiff.warnings && a.specDiff.warnings.length) ? `<div class="row" style="font-size:11px;color:#B45309"><b>⚠️ 注意：</b>${esc(a.specDiff.warnings.join('；'))}</div>` : '';
+          return `<div class="row"><b>参考平替：</b>${esc(a.supplierId)} ${esc(a.mpn)}（${esc(a.pkg)} · ${esc(a.partClassLabel)}）${ds}${dTxt}</div>${wTxt}`;
         }).join('');
       }
       return `<div class="card bom-card ${it.status === 'not_found' ? 'P0' : (it.status === 'drop_in_basic' || it.status === 'review_alt' ? 'P1' : 'INFO')}" data-idx="${idx}">
@@ -502,6 +509,7 @@
         </div>
         <div class="row"><b>位号：</b>${esc(it.designators.slice(0, 10).join(', '))}${it.designators.length > 10 ? ' …' : ''}</div>
         <div class="row"><b>当前料：</b>${esc(curTxt)}</div>
+        ${curSpec}
         <div class="row"><b>说明：</b>${esc(it.note)}</div>
         ${altHtml}
         <div class="loc">📍 点击缩放画布定位 ${esc(it.designators.slice(0, 4).join(', '))}${it.designators.length > 4 ? ' …' : ''}</div>
@@ -588,7 +596,7 @@
       try { await refreshBoardFromEda(); } catch (_) {}
     }
     if (!lastBoard) return;
-    app.innerHTML = '<div class="status" id="bomProg">正在直连嘉立创系统库核验基础库 / 扩展库 / 未入库物料…</div>';
+    app.innerHTML = '<div class="status" id="bomProg">正在并发预取并核验嘉立创系统库物料规格…</div>';
     try {
       bomReport = await M.scanBomCostDown(lastBoard, null, (cur, total, lbl) => {
         const el = document.getElementById('bomProg');

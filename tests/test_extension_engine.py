@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.22.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.23.0.eext"
 
 
 def _find_node() -> str | None:
@@ -25,7 +25,7 @@ class ExtensionPackageTest(unittest.TestCase):
         with zipfile.ZipFile(EEXT_PATH, "r") as zf:
             self.assertIsNone(zf.testzip())
             names = set(zf.namelist())
-            for req in ("extension.json", "dist/index.js", "iframe/index.html", "images/logo.png", "README.md"):
+            for req in ("extension.json", "dist/index.js", "iframe/index.html", "images/logo.png", "README.md", "CHANGELOG.md"):
                 self.assertIn(req, names)
             manifest = json.loads(zf.read("extension.json").decode("utf-8"))
             self.assertEqual(len(manifest["uuid"]), 32)
@@ -959,6 +959,42 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   }, fakeLibEda, (cur, total) => progHits.push(`${cur}/${total}`));
   assert.deepStrictEqual(progHits, ['1/2', '2/2']);
   assert.ok(consRep.consolidateTips.length === 1 && /0\.1uF|100nF/i.test(consRep.consolidateTips[0]), '0.1uF and 100nF on 0402 must merge into consolidation tip');
+
+  // 21. v0.23.0: structured electrical spec extraction, spec diff warnings, English Voltage Rating derating & concurrent prefetch
+  assert.strictEqual(M.parseVoltageV('16V'), 16);
+  assert.strictEqual(M.parseVoltageV('1kV'), 1000);
+  const specStm = M.extractKeySpecs({ 'CPU Maximum Speed': '72MHz', 'Program Storage Size': '64KB', 'RAM Size': '20KB', 'Voltage - Supply': '2V~3.6V', 'Number of I/O': '37' }, '');
+  const specGd = M.extractKeySpecs({ 'CPU Maximum Speed': '108MHz', 'Program Storage Size': '64KB', 'RAM Size': '20KB', 'Voltage - Supply': '2.6V~3.6V', 'Number of I/O': '37' }, '');
+  assert.ok(specStm.summary.includes('72MHz') && specStm.summary.includes('Flash 64KB'));
+  const mcuDiff = M.buildSpecDiff({ specs: specStm }, { specs: specGd });
+  assert.ok(mcuDiff.summary.includes('主频 72MHz→108MHz') && mcuDiff.warnings.some(w => w.includes('最低供电电压收窄')));
+  let activeReqs = 0, maxActiveReqs = 0;
+  const engVoltEda = {
+    lib_Device: {
+      searchByProperties: async (q) => {
+        activeReqs++;
+        if (activeReqs > maxActiveReqs) maxActiveReqs = activeReqs;
+        await new Promise((res) => setTimeout(res, 15));
+        activeReqs--;
+        if (q.supplierId === 'C85858') return [{ supplierId: 'C85858', name: '100nF', footprintName: 'C0402', description: '', otherProperty: { 'JLCPCB Part Class': 'Extended Part', 'Supplier Part': 'C85858', 'Supplier Footprint': '0402', 'Voltage Rating': '50V', 'Tolerance': '±10%', 'Temperature Coefficient': 'X7R' } }];
+        if (q.supplierId === 'C1525') return [{ supplierId: 'C1525', name: 'CL05B104KO5NNNC', footprintName: 'C0402', description: '', otherProperty: { 'JLCPCB Part Class': 'Basic Part', 'Supplier Part': 'C1525', 'Supplier Footprint': '0402', 'Voltage Rating': '16V', 'Tolerance': '±10%', 'Temperature Coefficient': 'X7R' } }];
+        return [];
+      },
+      search: async () => [],
+    },
+  };
+  const v23Rep = await M.scanBomCostDown({
+    components: [
+      { id: 'v1', designator: 'C1', role: 'capacitor', footprint: 'C0402', supplierId: 'C85858', value: '100nF' },
+      { id: 'v2', designator: 'C2', role: 'capacitor', footprint: 'C0402', supplierId: 'C1525', value: '100nF' },
+    ],
+  }, engVoltEda);
+  assert.ok(maxActiveReqs >= 2, 'must prefetch supplierIds concurrently, got maxActive=' + maxActiveReqs);
+  const c85Item = v23Rep.items.find(x => x.currentSupplierId === 'C85858');
+  assert.strictEqual(c85Item.status, 'review_alt', 'English Voltage Rating 50V->16V must downgrade to advisory review_alt');
+  assert.ok(c85Item.advisoryAlts[0].specDiff.warnings.some(w => w.includes('耐压降低')), 'advisory must carry derating warning');
+  const csv23 = M.renderBomCsv(v23Rep);
+  assert.ok(csv23.includes('当前关键参数') && csv23.includes('参数差异') && csv23.includes('50V'));
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

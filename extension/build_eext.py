@@ -122,6 +122,7 @@ def build_eext() -> Path:
     engine_js = IFRAME_DIR / "engine.js"
     html_tpl = IFRAME_DIR / "index.html"
     readme_md = EXT_DIR / "README.md"
+    changelog_md = EXT_DIR / "CHANGELOG.md"
 
     for p in (entry_js, engine_js, html_tpl, readme_md):
         if not p.is_file():
@@ -146,6 +147,8 @@ def build_eext() -> Path:
         zf.writestr("iframe/index.html", bundled_html.encode("utf-8"))
         zf.write(logo_path, "images/logo.png")
         zf.write(readme_md, "README.md")
+        if changelog_md.is_file():
+            zf.write(changelog_md, "CHANGELOG.md")
 
     print(f"[OK] 已生成扩展包: {out_eext} ({out_eext.stat().st_size} B)")
     return out_eext
