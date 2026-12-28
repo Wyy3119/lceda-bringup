@@ -38,16 +38,16 @@
     z-index: 10;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
-    padding: 12px 14px;
+    padding: 10px 14px;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
   }
-  .brand { display: flex; flex-direction: column; }
-  .brand strong { font-size: 15px; letter-spacing: -0.01em; }
-  .brand span { font-size: 11px; color: var(--muted); }
-  .actions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+  .brand { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .brand strong { font-size: 15px; letter-spacing: -0.01em; white-space: nowrap; }
+  .brand span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-start; }
   button {
     appearance: none;
     border: 1px solid var(--border);
@@ -241,6 +241,26 @@
     return lastResult ? M.applyWaivers(lastResult, waivedMap) : null;
   }
 
+  function setActiveTab(tab) {
+    const bScan = document.getElementById('btnScan');
+    const bBom = document.getElementById('btnBom');
+    const bBr = document.getElementById('btnBringup');
+    if (bScan) {
+      bScan.className = tab === 'audit' ? 'primary' : '';
+      bScan.style.cssText = tab === 'audit' ? '' : 'background:#fff;color:#0F172A;border-color:#CBD5E1';
+    }
+    if (bBom) {
+      bBom.style.cssText = tab === 'bom'
+        ? 'border-color:#059669;color:#fff;background:#059669'
+        : 'border-color:#059669;color:#059669;background:#ECFDF5';
+    }
+    if (bBr) {
+      bBr.style.cssText = tab === 'bringup'
+        ? 'border-color:#2563EB;color:#fff;background:#2563EB'
+        : 'border-color:#2563EB;color:#2563EB;background:#EFF6FF';
+    }
+  }
+
   function getProbeRec(id) {
     const v = probeStatus[id];
     if (!v) return { st: '', val: '', note: '' };
@@ -308,6 +328,7 @@
   }
 
   function render() {
+    setActiveTab('audit');
     const r = effectiveResult();
     if (!r) return;
     const drcLabel = !r.drc.executed ? '未执行' : (r.drc.count === 0 ? '0 错误 ✅' : `${r.drc.count} 项违规`);
@@ -366,6 +387,19 @@
       const drcTxt = (pendingTx.drcBefore != null || pendingTx.drcAfter != null)
         ? `（原生 DRC：${pendingTx.drcBefore == null ? '?' : pendingTx.drcBefore} → ${pendingTx.drcAfter == null ? '?' : pendingTx.drcAfter}）`
         : '';
+      let deltaPillHtml = '';
+      if (pendingTx.scoreBefore != null) {
+        const delta = r.score - pendingTx.scoreBefore;
+        const dSign = delta > 0 ? `+${delta}` : String(delta);
+        const dColor = delta > 0 ? '#059669' : (delta < 0 ? '#DC2626' : '#475569');
+        const dBg = delta > 0 ? '#ECFDF5' : (delta < 0 ? '#FEF2F2' : '#F1F5F9');
+        const p0B = pendingTx.p0Before != null ? pendingTx.p0Before : r.counts.p0;
+        const p1B = pendingTx.p1Before != null ? pendingTx.p1Before : r.counts.p1;
+        deltaPillHtml = `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 6px;font-size:11px">
+          <span style="background:${dBg};color:${dColor};border:1px solid ${dColor}44;border-radius:99px;padding:2px 9px;font-weight:800">照妖镜评分：${pendingTx.scoreBefore} → ${r.score} (${dSign})</span>
+          <span style="background:#fff;color:#334155;border:1px solid #CBD5E1;border-radius:99px;padding:2px 8px;font-weight:600">P0 ${p0B}→${r.counts.p0} · P1 ${p1B}→${r.counts.p1}</span>
+        </div>`;
+      }
       const actLis = pendingTx.actions.map((a) => `<li>${esc(a)}</li>`).join('') || '<li>本次未找到可直接通过严格 DRC 的协调方案（请参考下方尝试轨迹或点「AI 修复」）。</li>';
       const skipLis = pendingTx.skipped.map((s) => `<li style="color:#9A3412">未采用：${esc(s)}</li>`).join('');
       const attHtml = (pendingTx.attempts && pendingTx.attempts.length)
@@ -375,6 +409,7 @@
       reviewHtml = `
         <div class="review-bar">
           <div class="rb-hd">🛠️ 协调试修预览中（尚未保存）${esc(drcTxt)}</div>
+          ${deltaPillHtml}
           <ul>${actLis}${skipLis}</ul>
           ${attHtml}
           <div class="rb-btns">
@@ -530,6 +565,7 @@
 
   function renderBomView() {
     if (!bomReport) return;
+    setActiveTab('bom');
     const b = bomReport;
     const clsMap = {
       drop_in_basic: ['P1', '可换基础库', '#059669', '#ECFDF5'],
@@ -610,12 +646,15 @@
         <div class="kpi"><div class="lbl">未命中</div><div class="val" style="color:#DC2626;font-size:20px">${b.notFoundCount}</div></div>
         <div class="kpi"><div class="lbl">可直替</div><div class="val" style="color:#2563EB;font-size:20px">${b.dropInCount}</div></div>
       </div>
-      <div class="punch" style="gap:6px;flex-wrap:wrap">
-        <span style="font-size:11px;flex:1;min-width:160px">${esc(b.estFeeSavedNote)}</span>
-        ${(!pendingBomTx && dropInItems.length >= 2) ? `<button id="btnBatchSwapBom" class="save-btn">⚡ 一键试换 ${dropInItems.length} 项</button>` : ''}
-        <button id="btnRefreshBom" style="background:#fff;color:#0F172A">刷新</button>
-        <button id="btnExportBomCsv" style="background:#fff;color:#059669;border-color:#059669">导出 CSV</button>
-        <button id="btnBackAudit" style="background:#fff;color:#0F172A">返回体检</button>
+      <div class="punch" style="flex-direction:column;align-items:stretch;gap:8px">
+        <span style="font-size:11.5px;line-height:1.45">${esc(b.estFeeSavedNote)}</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+          ${(!pendingBomTx && dropInItems.length >= 2) ? `<button id="btnBatchSwapBom" class="save-btn">⚡ 一键试换 ${dropInItems.length} 项</button>` : ''}
+          <button id="btnRefreshBom" style="background:#fff;color:#0F172A">刷新</button>
+          <button id="btnExportLcscCsv" style="background:#fff;color:#2563EB;border-color:#2563EB" title="导出可直接上传至立创商城 BOM 配单页的 CSV（自动选用已核验基础库直替 C 编号）">立创配单 CSV</button>
+          <button id="btnExportBomCsv" style="background:#fff;color:#059669;border-color:#059669">降本分析 CSV</button>
+          <button id="btnBackAudit" style="background:#fff;color:#0F172A">返回体检</button>
+        </div>
       </div>
       <div class="filters">${bomFilters}</div>
       <div style="margin-bottom:8px"><input id="bomSearch" type="text" value="${esc(bomQuery)}" placeholder="搜索型号 / 位号 / C 编号 / 封装，如：STM32、C10、0402" style="width:100%;padding:6px 10px;border:1px solid #CBD5E1;border-radius:8px;font-size:12px" /></div>
@@ -652,6 +691,12 @@
         bomFilter = el.getAttribute('data-bf');
         renderBomView();
       });
+    });
+    const expLcsc = document.getElementById('btnExportLcscCsv');
+    if (expLcsc) expLcsc.addEventListener('click', async () => {
+      const blob = new Blob([M.renderLcscOrderCsv(b)], { type: 'text/csv;charset=utf-8' });
+      const bname = (lastResult && lastResult.boardName) || 'PCB';
+      await saveBlob(blob, `${bname}_立创BOM配单.csv`);
     });
     const expCsv = document.getElementById('btnExportBomCsv');
     if (expCsv) expCsv.addEventListener('click', async () => {
@@ -711,6 +756,7 @@
 
   function renderBringupView() {
     if (!bringupPlan) return;
+    setActiveTab('bringup');
     const p = bringupPlan;
     const allSteps = [...p.stage0, ...p.stage1, ...p.stage2];
     const passCnt = allSteps.filter((s) => getProbeRec(s.stepId).st === 'PASS').length;
@@ -749,7 +795,7 @@
         ${tr.targetNets.length ? `<div class="row"><b>涉及网络：</b>${esc(tr.targetNets.join('、'))}</div>` : ''}
         ${chainTxt ? `<div class="row"><b>供电主干：</b>${esc(chainTxt)}</div>` : ''}
         ${tr.probe ? `<div class="row"><button class="probe-focus" data-kind="trace-probe" style="border-color:#2563EB;color:#2563EB">📍 红笔测点：${esc(tr.probe.label)}</button></div>` : ''}
-        <ul style="margin:6px 0">${tr.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
+        <ul style="margin:6px 0 6px 18px">${tr.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
         ${warnHtml}
         ${suspHtml}
       </div>`;
@@ -928,8 +974,14 @@
       return;
     }
     app.innerHTML = '<div class="status">正在画布上执行可回退试修（不自动保存）并复跑严格 DRC…</div>';
+    const scoreBefore = eff.score;
+    const p0Before = eff.counts.p0;
+    const p1Before = eff.counts.p1;
     try {
       pendingTx = await M.applyPreviewFixes(eff, lastBoard);
+      pendingTx.scoreBefore = scoreBefore;
+      pendingTx.p0Before = p0Before;
+      pendingTx.p1Before = p1Before;
       const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
       if (api) {
         lastBoard = await M.extractBoardFromEda(api, false);

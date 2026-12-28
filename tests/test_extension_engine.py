@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.26.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.27.0.eext"
 
 
 def _find_node() -> str | None:
@@ -1132,6 +1132,40 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.ok(!waivedAi.includes('THM-01') && waivedAi.includes('已排除 1 项工程师豁免'), 'AI fix prompt must exclude waived THM-01 and note waiver count');
   const waivedMd = M.renderMarkdownReport(waivedRes);
   assert.ok(waivedMd.includes('工程师豁免项（1 项') && waivedMd.includes('THM-01'), 'Markdown report must transparently audit waived findings');
+
+  // 25. v0.27.0: LCSC BOM 配单 CSV export (auto-select verified drop_in_basic, never blindly swap review_alt)
+  const lcscCsv = M.renderLcscOrderCsv({
+    items: [
+      {
+        designators: ['R1', 'R2'], qty: 2, pkg: '0603', displayName: '10k 1%', currentSupplierId: 'C999999',
+        status: 'drop_in_basic',
+        swapCandidate: { supplierId: 'C25804', mpn: '0603WAF1002T5E', pkg: '0603', mfr: 'UNI-ROYAL', specDiff: { warnings: [] } },
+      },
+      {
+        designators: ['C10'], qty: 1, pkg: '0805', displayName: '10uF 50V', currentSupplierId: 'C85858',
+        current: { supplierId: 'C85858', mpn: 'CL21B106KBFNNNE', mfr: 'SAMSUNG' },
+        status: 'review_alt',
+        advisoryAlts: [{ supplierId: 'C15850', mpn: 'CL21A106KAYNNNE', specDiff: { warnings: ['耐压降额 50V→25V'] } }],
+      },
+      {
+        designators: ['C1'], qty: 4, pkg: '0603', displayName: '100nF', currentSupplierId: 'C14663',
+        current: { supplierId: 'C14663', mpn: 'CC0603KRX7R9BB104', mfr: 'YAGEO' },
+        status: 'basic_ok',
+      },
+      {
+        designators: ['U9'], qty: 1, pkg: 'QFN-16', displayName: 'CUSTOM_IC', currentSupplierId: '',
+        status: 'not_found',
+      },
+    ],
+  });
+  assert.ok(lcscCsv.startsWith('\uFEFF'), 'LCSC CSV must start with UTF-8 BOM');
+  const lcscLines = lcscCsv.slice(1).split('\r\n');
+  assert.strictEqual(lcscLines.length, 5, 'header + 4 BOM rows');
+  assert.ok(lcscLines[0].includes('商品编号') && lcscLines[0].includes('单套用量') && lcscLines[0].includes('位号'));
+  assert.ok(lcscLines[1].includes('"C25804"') && lcscLines[1].includes('基础库直替') && lcscLines[1].includes('原:C999999'), 'drop_in_basic must export verified Basic Part C-code');
+  assert.ok(lcscLines[2].includes('"C85858"') && lcscLines[2].includes('保留原型号') && lcscLines[2].includes('耐压降额 50V→25V'), 'review_alt must keep original C-code and preserve derating warning');
+  assert.ok(lcscLines[3].includes('"C14663"') && lcscLines[3].includes('"4"'));
+  assert.ok(lcscLines[4].includes('未命中立创系统库'));
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');

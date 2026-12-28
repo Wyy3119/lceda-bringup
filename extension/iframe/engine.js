@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.26.0';
+  const VERSION = '0.27.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -4012,6 +4012,54 @@
     return '\uFEFF' + rows.join('\r\n');
   }
 
+  function renderLcscOrderCsv(bomReport) {
+    const csvEsc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+    const header = ['商品编号', '型号', '封装', '品牌', '单套用量', '位号', '备注'];
+    const rows = [header.map(csvEsc).join(',')];
+    for (const it of (bomReport.items || [])) {
+      const useSwap = it.status === 'drop_in_basic' && it.swapCandidate && it.swapCandidate.supplierId;
+      let cid = '';
+      let mpn = it.displayName || '';
+      let pkg = it.pkg || '';
+      let mfr = '';
+      let note = '';
+      if (useSwap) {
+        const sc = it.swapCandidate;
+        cid = sc.supplierId || '';
+        mpn = sc.mpn || sc.name || it.displayName || '';
+        pkg = sc.pkg || it.pkg || '';
+        mfr = sc.mfr || '';
+        const warns = (sc.specDiff && sc.specDiff.warnings && sc.specDiff.warnings.length) ? `；⚠️${sc.specDiff.warnings.join('；')}` : '';
+        note = `已自动优选立创基础库直替${it.currentSupplierId ? `（原:${it.currentSupplierId}）` : ''}${warns}`;
+      } else {
+        cid = it.currentSupplierId || (it.current && it.current.supplierId) || '';
+        mpn = (it.current && it.current.mpn) || it.displayName || '';
+        mfr = (it.current && it.current.mfr) || '';
+        if (it.status === 'basic_ok') {
+          note = '基础库物料（下单前请在立创商城核对实时库存与交期）';
+        } else if (it.status === 'review_alt') {
+          const adv = (it.advisoryAlts && it.advisoryAlts[0]) || null;
+          const warns = (adv && adv.specDiff && adv.specDiff.warnings && adv.specDiff.warnings.length) ? `（⚠️${adv.specDiff.warnings.join('；')}）` : '';
+          note = `保留原型号；平替参考 ${adv ? `${adv.supplierId} ${adv.mpn}`.trim() : ''}${warns}，需核对参数/封装后手动更换`;
+        } else if (it.status === 'not_found') {
+          note = '未命中立创系统库，请在立创商城配单页手动补录 C 编号';
+        } else {
+          note = '扩展库物料（无同封装基础库直替，以立创商城实时报价为准）';
+        }
+      }
+      rows.push([
+        cid,
+        mpn,
+        pkg,
+        mfr,
+        it.qty,
+        (it.designators || []).join(' '),
+        note,
+      ].map(csvEsc).join(','));
+    }
+    return '\uFEFF' + rows.join('\r\n');
+  }
+
   async function swapOneBomItemIntoTx(api, item, candidate, tx) {
     if (!item || item.status !== 'drop_in_basic' || !candidate || !candidate.supplierId) return false;
     let count = 0;
@@ -4660,6 +4708,7 @@
     isRealLcscId,
     extractPassiveValFromDesc,
     renderBomCsv,
+    renderLcscOrderCsv,
     scanBomCostDown,
     applyBomSwapPreview,
     applyBomBatchSwapPreview,
