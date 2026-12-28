@@ -1,4 +1,4 @@
-"""高速 SI / EMI / PI 与 AI 画板盲区几何审计引擎（HS-01 ~ HS-08，零外部依赖）。
+"""高速 SI / EMI / PI 与 AI 画板盲区几何审计引擎（HS-01 ~ HS-09，零外部依赖）。
 
 全部基于嘉立创 .eprj3 / .epro2 原生铜皮、走线（含圆弧）、过孔、焊盘与物理叠层几何计算：
 - HS-01：高速差分对扩域（PCIe/DDI/DP/HDMI/SATA/LAN/MIPI/LVDS/DDR）等长、过孔对称与对内间距突变
@@ -9,6 +9,7 @@
 - HS-06：高速线悬挂残桩（Dangling Stub）检测
 - HS-07：高速线跨越参考地平面分割缝 / 铜皮禁布挖空区检测（依赖 POUR/POURED/FILL/REGION）
 - HS-08：走线距板边安全边距（DFM）与主电源干路过细载流预警
+- HS-09：晶振投影区/紧贴 1.0 mm 内穿过异网走线检测（抑制时钟耦合与起振抖动）
 
 诚实边界：仅在工程实际配置了介电常数与介质厚度（dielectric_configured=True）时才提示已具备阻抗估算输入，
 绝不凭空编造 50Ω/90Ω/100Ω 绝对阻抗数值。
@@ -221,7 +222,7 @@ def run_highspeed_audit(
     power_tree: Dict[str, Any],
     base_diff_pairs: List[Dict[str, str]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """执行 HS-01 ~ HS-08 高速 SI/EMI/PI 与 AI 画板盲区审计，返回 (findings, summary)。"""
+    """执行 HS-01 ~ HS-09 高速 SI/EMI/PI 与 AI 画板盲区审计，返回 (findings, summary)。"""
     all_nets = project.all_nets()
     comp_map = project.component_by_designator()
     net_len = project.net_trace_length_mm()
@@ -245,7 +246,7 @@ def run_highspeed_audit(
             hs_nets.add(n)
 
     findings: List[Dict[str, Any]] = []
-    counts: Dict[str, int] = {f"HS-0{i}": 0 for i in range(1, 9)}
+    counts: Dict[str, int] = {f"HS-0{i}": 0 for i in range(1, 10)}
 
     # 按网络/层缓存走线与焊盘
     traces_by_net_layer: Dict[Tuple[str, int], List[TraceSegment]] = defaultdict(list)
@@ -689,6 +690,47 @@ def run_highspeed_audit(
                     "location": {"x_mm": round((s.start_mm[0] + s.end_mm[0]) / 2, 3), "y_mm": round((s.start_mm[1] + s.end_mm[1]) / 2, 3), "layer_id": s.layer_id},
                 })
 
+    # ---------- HS-09: 晶振本体下方/紧贴 1.0 mm 内穿过异网信号线 ----------
+    hs09_total = 0
+    comp_nets_map = project.component_nets()
+    for comp in project.components:
+        if comp.role != "crystal":
+            continue
+        x_nets = comp_nets_map.get(comp.designator, set())
+        adj_layers: Set[int] = {comp.layer_id}
+        if project.stackup_order and comp.layer_id in project.stackup_order:
+            idx = project.stackup_order.index(comp.layer_id)
+            if idx > 0:
+                adj_layers.add(project.stackup_order[idx - 1])
+            if idx + 1 < len(project.stackup_order):
+                adj_layers.add(project.stackup_order[idx + 1])
+        else:
+            adj_layers.add(2 if comp.layer_id == 1 else 1)
+        off_nets: List[str] = []
+        off_seen: Set[str] = set()
+        for seg in project.traces:
+            if seg.layer_id not in adj_layers or not seg.net or _is_gnd(seg.net) or seg.net in x_nets:
+                continue
+            if _seg_point_dist(comp.x_mm, comp.y_mm, seg) <= 1.0:
+                if seg.net not in off_seen:
+                    off_seen.add(seg.net)
+                    off_nets.append(seg.net)
+                if len(off_nets) >= 4:
+                    break
+        if off_nets:
+            hs09_total += 1
+            counts["HS-09"] += 1
+            findings.append({
+                "rule_id": "HS-09",
+                "severity": "P1",
+                "category": "crystal_keepout",
+                "net": "/".join(off_nets[:3]),
+                "target": f"{comp.display_label()} 周边",
+                "message": f"晶振 {comp.display_label()} 下方/紧贴 1.0 mm 内穿过异网走线 {'、'.join(off_nets[:3])}，易引入开关噪声导致起振抖动或时钟辐射耦合",
+                "advisory": True,
+                "location": {"x_mm": round(comp.x_mm, 3), "y_mm": round(comp.y_mm, 3), "layer_id": comp.layer_id},
+            })
+
     hs_summary = {
         "extended_diff_pairs": [f"{p['protocol']}:{p['net_p']}/{p['net_n']}" for p in ext_diff_pairs],
         "highspeed_net_count": len(hs_nets),
@@ -706,6 +748,7 @@ def run_highspeed_audit(
             "HS-06": hs06_total,
             "HS-07": hs07_total,
             "HS-08": hs08_total,
+            "HS-09": hs09_total,
         },
         "reported_findings": len(findings),
     }

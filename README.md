@@ -2,12 +2,12 @@
 
 > **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098) · [真实 AI/开源板盲测报告](docs/benchmarks/real_rev1_blind_test.md)
 
-## 原生插件：下单前照妖镜（`.eext`，`v0.25.0` 零环境即装即用）
+## 原生插件：下单前照妖镜（`.eext`，`v0.26.0` 零环境即装即用）
 
-**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.25.0.eext`](extension/dist/lceda-bringup-mirror_v0.25.0.eext)**（纯本地运行、零 Python/服务器依赖，含 `CHANGELOG.md` 满足插件市场规范）：
+**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.26.0.eext`](extension/dist/lceda-bringup-mirror_v0.26.0.eext)**（纯本地运行、零 Python/服务器依赖，含 `CHANGELOG.md` 满足插件市场规范）：
 
-- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.25.0.eext` 启用；
-- 顶部三大闭环入口：**① 体检 & 试修**（毫秒级对照原生严格 DRC 与照妖镜评分，标出 **`LED-01`、`NET-01`、`MCU-02`、`THM-01`、`HS-09`** 等 blind-spot 规则；「试修」支持 **`THM-01` 散热焊盘自动打地孔阵列、`HS-05` 直角切 45° 倒角、`HS-06` 孤立残桩清理**、`POUR-02`、`HS-02`、`HS-08` 与等长，每步 DRC 护卫可保存/回退，并附可执行「AI 修复」脚本）；**② 降本**（直连嘉立创系统库实时识别 `Basic` / `Extended` / 未入库，并发预取提速 `3.3–3.9×`，展示**主频/Flash/RAM/供电范围/耐压/精度/温漂差异**并提醒最低电压收窄与耐压降额，支持分类筛选与搜索、合单提示、**一键批量试换安全基础库**与导出 CSV，零假价格）；**③ 点测**（与成熟开源 iBOM 焊接清单互补，专注 **防冒烟 3 阶段上电点测单** + **实测阻值/电压录入自动判 `过/挂`** + **故障症状反查嫌疑器件**，点击红/黑表笔落点直达画布并避免 GND 铺铜泛白，导出带实测结果的 Markdown）；
+- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.26.0.eext` 启用；
+- 顶部三大闭环入口：**① 体检 & 试修**（毫秒级对照原生严格 DRC 与照妖镜评分，标出 **`LED-01`、`NET-01`、`MCU-02`、`THM-01`、`HS-09`** 等 blind-spot 规则，与 Python CLI/MCP 全规则对齐；「试修」支持 **`THM-01` 散热焊盘自动打地孔阵列、`HS-05` 直角切 45° 倒角、`HS-06` 孤立残桩清理、`HS-01` 135° 倒角高速蛇形等长（零直角回归）**、`POUR-02`、`HS-02`、`HS-08`，每步 DRC 护卫可保存/回退；支持每卡片**「忽略」工程师豁免白名单**与可执行「AI 修复」脚本，兼容 `V4.1.140+` 混合大小写网络名）；**② 降本**（直连嘉立创系统库实时识别 `Basic` / `Extended` / 未入库，并发预取提速 `3.3–3.9×`，展示**主频/Flash/RAM/供电范围/耐压/精度/温漂差异**并提醒最低电压收窄与耐压降额，支持分类筛选与搜索、合单提示、**一键批量试换安全基础库**与导出 CSV，零假价格）；**③ 点测**（与成熟开源 iBOM 焊接清单互补，专注 **防冒烟 3 阶段上电点测单** + **实测阻值/电压录入自动判 `过/挂`** + **故障症状反查嫌疑器件**，点击红/黑表笔落点直达画布并避免 GND 铺铜泛白，导出带实测结果的 Markdown）；
 - `v0.17.0` 已在 **11 块他人公开开源/AI `.eprj3` 工程副本**上完成嘉立创 `V4.1.128` 无头实测（修复 `POURED 10 mil` 比例、`'R'` 板框方向与 `TL072 ≠ LM393` 后：`open-emg` 命中 **5 种基础库直替覆盖 34 颗元件**、`volti` 命中 **2 直替 + 2 安全平替**、`c99Leaks=0`、`eth-bridge` 检出真实 `HS-07` 跨分割、9 处真实 `POUR-02` 避障点 100% 吻合），详见 [11 块工程 BOM 降本与几何回归报告](docs/benchmarks/real_bom_costdown_v0.17.0.md)、[v0.15.0 历史试修报告](docs/benchmarks/real_board_repair_v0.15.0.md) 与 [60+ 块盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
 
 [![CI](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml)
@@ -37,7 +37,7 @@
 
 **`lceda-bringup`** 直接以嘉立创 EDA 专业版 **`.eprj3` 工程目录**（同时兼容 `.epro2` 归档）与原生 **`lceda-pro` CLI** 为起点，零第三方 Python 依赖，提供从打样前体检到上电排错的完整工具链：
 
-- 🔍 **打样前电路防呆 + 高速 SI/EMI/AI 盲区体检（`audit`）**：除电源树、5 大通信接口与 MCU 启动脚外，`v0.7.0` 新增 **`HS-01 ~ HS-08`** 纯几何高速审计（专治“AI 画板 DRC 通过但高频翻车”：`PCIe/DDI/HDMI/LAN/MIPI/DDR` 差分扩域、换层回流地孔、去耦物理距离、`3W` 串扰、直角/线宽突变、悬挂 `Stub`、参考地平面跨分割与板边安全边距/细电源线），可在 2D 看板一键标出全部高速风险位置；
+- 🔍 **打样前电路防呆 + 高速 SI/EMI/AI 盲区体检（`audit`）**：除电源树、5 大通信接口与 MCU 启动脚外，覆盖 **`LED-01 / NET-01 / MCU-02 / THM-01`** 与 **`HS-01 ~ HS-09`** 纯几何高速审计（专治“AI 画板 DRC 通过但高频翻车”：`PCIe/DDI/HDMI/LAN/MIPI/DDR` 差分扩域、换层回流地孔、去耦物理距离、`3W` 串扰、直角/线宽突变、悬挂 `Stub`、参考地平面跨分割、板边安全边距/细电源线与晶振下穿线），可在 2D 看板一键标出全部高速风险位置；
 - ⚡ **一键生成上电防冒烟 Bring-up 点测工单（`plan`）**：自动生成分阶段实测清单（Stage 0 外观与断电蜂鸣档测短路 → Stage 1 上电测电源轨电压 → Stage 2 时钟与外设接口核对），并自动推荐每条电源轨最易下表笔的物理焊盘与坐标；
 - 🧭 **故障现象反向链路追踪（`trace`）**：输入“3V3 短路”“3.3V 没电压”“I2C 无响应”“USB 无法识别”或任意位号/网名，沿电源树与网表自动反推上下游供电链路、推荐表笔坐标与按维修概率排序的嫌疑器件；
 - 🗺️ **交互式 2D 点测与实测验收看板（`view`）**：零外部 CDN 依赖生成单文件 HTML/SVG 板图，点击工单步骤或输入故障关键词实时高亮目标网络走线、红黑表笔落点与嫌疑器件编号；**支持原地录入阻值/电压实测值（自动判定 `PASS / FAIL`，`FAIL` 一键跳转故障反查）、本地自动保存与一键导出 Markdown/JSON 调试报告**；
@@ -53,7 +53,7 @@ lceda-bringup/
 ├── src/lceda_bringup/
 │   ├── project_loader.py   # 零依赖 .eprj3 / .epcb2 / .epro2 工程解析与网表模型
 │   ├── circuit_audit.py    # 电源轨、5 大通信接口、MCU 启动脚与测试点体检引擎
-│   ├── highspeed_audit.py  # 高速 SI/EMI/PI 与 AI 画板盲区几何审计引擎（HS-01 ~ HS-08）
+│   ├── highspeed_audit.py  # 高速 SI/EMI/PI 与 AI 画板盲区几何审计引擎（HS-01 ~ HS-09）
 │   ├── bringup_plan.py     # 分阶段上电防冒烟点测工单与最佳表笔焊盘推荐
 │   ├── fault_tracer.py     # 故障现象 → 电源树/网表嫌疑器件反向追踪引擎
 │   ├── board_viewer.py     # 零依赖交互式 2D PCB 点测与故障高亮网页生成器
@@ -73,7 +73,7 @@ lceda-bringup/
 │   ├── build_public_cases.py  # 原创公开 .eprj3 演示工程生成器
 │   ├── run_cases_demo.py      # 评委/开发者一键批跑全套案例演示脚本
 │   └── benchmark_models.py    # 多模型厂商（10 家厂商）同任务兼容评测脚本
-├── tests/                  # 自动化单元测试（33/33 unittest，含 JS 引擎回归）
+├── tests/                  # 自动化单元测试（35/35 unittest，含 JS 引擎回归）
 ├── ACCEPTANCE.md           # 赛事目标验收表与阶段实测记录
 └── pyproject.toml
 ```
@@ -89,7 +89,7 @@ lceda-bringup/
 git clone https://github.com/Wyy3119/lceda-bringup.git
 cd lceda-bringup
 
-# 2. 运行全部单元测试（33/33 通过）
+# 2. 运行全部单元测试（35/35 通过）
 python -m unittest discover -s tests -v
 
 # 2.5 一键批跑仓库内置 4 套公开 .eprj3 案例（产出工单/反查报告/2D 看板/1:1 针床 .eprj3）

@@ -376,6 +376,7 @@ def build_case_01(cases_root: Path) -> Path:
     b.place_component("R3", d_r47k, "0603WAF4701T5E", fps["R0603"], 56.0, 34.0, {"1": "+3V3", "2": "I2C1_SDA"})
     b.place_component("R4", d_r47k, "0603WAF4701T5E", fps["R0603"], 56.0, 30.0, {"1": "+3V3", "2": "I2C1_SCL"})
     b.place_component("R5", d_r10k, "0603WAF1002T5E", fps["R0603"], 36.0, 22.0, {"1": "BOOT0", "2": "GND"})
+    b.place_component("C5", d_c100n, "CC0603KRX7R9BB104", fps["C0603"], 36.0, 18.0, {"1": "NRST", "2": "GND"})
     b.place_component("J2", d_hdr, "HDR-2.54-1x4P", fps["HDR4"], 56.0, 10.0, {"1": "+3V3", "2": "GND", "3": "I2C1_SCL", "4": "I2C1_SDA"})
     b.place_component("J3", d_hdr, "HDR-2.54-1x4P", fps["HDR4"], 22.0, 10.0, {"1": "+5V", "2": "GND", "3": "UART1_TX", "4": "UART1_RX"})
 

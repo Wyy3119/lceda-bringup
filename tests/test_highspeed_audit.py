@@ -102,6 +102,51 @@ class TestHighSpeedAudit(unittest.TestCase):
         self.assertEqual(hs_ids, [])
         self.assertFalse(audit["highspeed"]["plane_check_available"])
 
+    def test_v26_python_parity_rules_led_net_mcu_thm_hs09(self):
+        """Python 引擎补齐 LED-01 / NET-01 / MCU-02 / THM-01 / HS-09 五条规则回归验证。"""
+        proj = BoardProject(
+            source_path="parity_v26.eprj3",
+            pcb_name="parity.epcb2",
+            layers={1: "Top Layer", 2: "Bottom Layer"},
+            outline=BoardOutline(0.0, 0.0, 50.0, 40.0),
+            stackup_order=[1, 2],
+            components=[
+                Component(id="ld1", designator="LED1", part_number="RED_0603", role="led", x_mm=5.0, y_mm=5.0, layer_id=1),
+                Component(id="u1", designator="U1", part_number="STM32F103C8T6", role="ic", x_mm=20.0, y_mm=20.0, layer_id=1),
+                Component(id="y1", designator="Y1", part_number="8MHz", role="crystal", x_mm=32.0, y_mm=20.0, layer_id=1),
+                Component(id="j1", designator="J1", part_number="USB-C", role="connector", x_mm=5.0, y_mm=20.0, layer_id=1),
+            ],
+            pads=[
+                Pad("LED1", "1", "+3V3", 1, 4.5, 5.0, 0.8, 0.8),
+                Pad("LED1", "2", "GND", 1, 5.5, 5.0, 0.8, 0.8),
+                Pad("U1", "29", "GND", 1, 20.0, 20.0, 3.2, 3.2, hole_mm=0.0),
+                Pad("U1", "7", "NRST", 1, 18.0, 20.0, 0.5, 0.5),
+                Pad("U1", "11", "USB_D_P", 1, 18.0, 21.0, 0.5, 0.5),
+                Pad("J1", "1", "USB_DP", 1, 5.0, 20.0, 0.8, 0.8),
+                Pad("J1", "2", "USB_DP", 1, 5.0, 21.0, 0.8, 0.8),
+                Pad("U1", "15", "I2C1_SDA", 1, 18.0, 22.0, 0.5, 0.5),
+                Pad("J1", "3", "I2C1_SDA", 1, 5.0, 22.0, 0.8, 0.8),
+                Pad("U1", "16", "I2C3_SDA", 1, 18.0, 23.0, 0.5, 0.5),
+                Pad("Y1", "1", "OSC_IN", 1, 31.5, 20.0, 0.6, 0.6),
+                Pad("Y1", "2", "OSC_OUT", 1, 32.5, 20.0, 0.6, 0.6),
+            ],
+            traces=[
+                TraceSegment("tbad", "PWM_OUT", 2, (28.0, 20.0), (36.0, 20.0), 0.2),
+            ],
+        )
+        audit = run_circuit_audit(proj)
+        by_rule = {f["rule_id"]: f for f in audit["findings"]}
+        self.assertIn("LED-01", by_rule)
+        self.assertEqual(by_rule["LED-01"]["severity"], "P0")
+        self.assertIn("NET-01", by_rule)
+        self.assertEqual(by_rule["NET-01"]["net"], "USB_D_P")
+        # I2C3_SDA vs I2C1_SDA 仅数字编号不同，不能误报为 NET-01 拼写错
+        self.assertFalse(any(f["rule_id"] == "NET-01" and f["net"] == "I2C3_SDA" for f in audit["findings"]))
+        self.assertIn("MCU-02", by_rule)
+        self.assertIn("THM-01", by_rule)
+        self.assertIn("HS-09", by_rule)
+        self.assertEqual(audit["highspeed"]["counts_total"]["HS-09"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.25.0';
+  const VERSION = '0.26.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -357,14 +357,36 @@
   function buildAuditResult(board) {
     const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     const comps = board.components || [];
-    const pads = board.pads || [];
-    const traces = board.traces || [];
-    const vias = board.vias || [];
-    const regions = board.copperRegions || [];
+    let pads = board.pads || [];
+    let traces = board.traces || [];
+    let vias = board.vias || [];
+    let regions = board.copperRegions || [];
     const keepouts = board.keepouts || [];
     const outlineBbox = board.outlineBbox || null;
     const stackupOrder = board.stackupOrder || [];
     const drc = board.drc || { executed: false, count: null, violations: [] };
+
+    // 兼容 EasyEDA Pro V4.1.140+ 中 PAD_NET 保留混合大小写而 LINE/VIA 存全大写的情况（仅在存在大小写冲突时归一化，零副作用）
+    const canonNetMap = new Map();
+    let hasCaseMismatch = false;
+    const regNet = (n) => {
+      if (!n) return;
+      const u = n.toUpperCase();
+      const prev = canonNetMap.get(u);
+      if (prev === undefined) canonNetMap.set(u, n);
+      else if (prev !== n) hasCaseMismatch = true;
+    };
+    for (const p of pads) regNet(p.net);
+    for (const tr of traces) regNet(tr.net);
+    for (const v of vias) regNet(v.net);
+    for (const rg of regions) regNet(rg.net);
+    if (hasCaseMismatch) {
+      const cn = (n) => (n ? (canonNetMap.get(n.toUpperCase()) || n) : n);
+      pads = pads.map((p) => (p.net && cn(p.net) !== p.net ? Object.assign({}, p, { net: cn(p.net) }) : p));
+      traces = traces.map((tr) => (tr.net && cn(tr.net) !== tr.net ? Object.assign({}, tr, { net: cn(tr.net) }) : tr));
+      vias = vias.map((v) => (v.net && cn(v.net) !== v.net ? Object.assign({}, v, { net: cn(v.net) }) : v));
+      regions = regions.map((rg) => (rg.net && cn(rg.net) !== rg.net ? Object.assign({}, rg, { net: cn(rg.net) }) : rg));
+    }
 
     const compById = new Map();
     const compByDes = new Map();
@@ -1546,43 +1568,11 @@
       }
     }
 
-    // Score calculation (honest, clear, non-collapsed)
-    const p0Count = findings.filter((f) => f.severity === 'P0').length;
-    const p1List = findings.filter((f) => f.severity === 'P1');
-    const infoCount = findings.filter((f) => f.severity === 'INFO').length;
-    const hsCount = findings.filter((f) => f.isHighSpeed).length;
-
-    let penalty = p0Count * 24;
-    const catCount = new Map();
-    for (const f of p1List) {
-      const c = (catCount.get(f.category) || 0) + 1;
-      catCount.set(f.category, c);
-      if (c <= 4) penalty += 6;
-      else if (c <= 8) penalty += 2;
-    }
-    const score = Math.max(0, Math.min(100, 100 - penalty));
-
-    let verdict = 'pass';
-    let verdictText = '绿灯 · 可放心打样';
-    let verdictColor = '#059669';
-    if (p0Count > 0) {
-      verdict = 'block';
-      verdictText = '红灯 · 强烈不建议打样';
-      verdictColor = '#DC2626';
-    } else if (drc.executed && drc.count > 0) {
-      verdict = 'warn';
-      verdictText = '黄灯 · 先修原生 DRC 再打样';
-      verdictColor = '#D97706';
-    } else if (score < 80 || p1List.length >= 3) {
-      verdict = 'warn';
-      verdictText = '黄灯 · 建议复核后再投板';
-      verdictColor = '#D97706';
-    }
-
     // Sort P0 -> P1 -> INFO
     const rank = { P0: 0, P1: 1, INFO: 2 };
     findings.sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9));
 
+    const scored = computeAuditScore(findings, drc, 0);
     const elapsedMs = Math.round((((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0) * 10) / 10;
 
     return {
@@ -1606,19 +1596,97 @@
         summaries: Array.isArray(drc.summaries) ? drc.summaries : [],
         error: drc.error || null,
       },
+      score: scored.score,
+      verdict: scored.verdict,
+      verdictText: scored.verdictText,
+      verdictColor: scored.verdictColor,
+      counts: scored.counts,
+      waivedCount: 0,
+      waivedFindings: [],
+      findings,
+    };
+  }
+
+  function findingKey(f) {
+    if (!f) return '';
+    const nets = Array.isArray(f.nets) ? f.nets.join(',') : '';
+    return `${f.ruleId || ''}|${f.target || ''}|${nets}`;
+  }
+
+  function computeAuditScore(findings, drc, waivedCount) {
+    const list = Array.isArray(findings) ? findings : [];
+    const p0Count = list.filter((f) => f.severity === 'P0').length;
+    const p1List = list.filter((f) => f.severity === 'P1');
+    const infoCount = list.filter((f) => f.severity === 'INFO').length;
+    const hsCount = list.filter((f) => f.isHighSpeed).length;
+
+    let penalty = p0Count * 24;
+    const catCount = new Map();
+    for (const f of p1List) {
+      const c = (catCount.get(f.category) || 0) + 1;
+      catCount.set(f.category, c);
+      if (c <= 4) penalty += 6;
+      else if (c <= 8) penalty += 2;
+    }
+    const score = Math.max(0, Math.min(100, 100 - penalty));
+
+    let verdict = 'pass';
+    let verdictText = waivedCount > 0 ? `绿灯 · 已核验（含 ${waivedCount} 项豁免）` : '绿灯 · 可放心打样';
+    let verdictColor = '#059669';
+    if (p0Count > 0) {
+      verdict = 'block';
+      verdictText = '红灯 · 强烈不建议打样';
+      verdictColor = '#DC2626';
+    } else if (drc && drc.executed && drc.count > 0) {
+      verdict = 'warn';
+      verdictText = '黄灯 · 先修原生 DRC 再打样';
+      verdictColor = '#D97706';
+    } else if (score < 80 || p1List.length >= 3) {
+      verdict = 'warn';
+      verdictText = '黄灯 · 建议复核后再投板';
+      verdictColor = '#D97706';
+    }
+    return {
       score,
       verdict,
       verdictText,
       verdictColor,
       counts: {
-        total: findings.length,
+        total: list.length,
         p0: p0Count,
         p1: p1List.length,
         info: infoCount,
         hs: hsCount,
       },
-      findings,
     };
+  }
+
+  function applyWaivers(result, waivedInput) {
+    if (!result) return result;
+    const isWaived = (k) => {
+      if (!waivedInput || !k) return false;
+      if (waivedInput instanceof Set) return waivedInput.has(k);
+      if (Array.isArray(waivedInput)) return waivedInput.includes(k);
+      return Boolean(waivedInput[k]);
+    };
+    const active = [];
+    const waived = [];
+    for (const f of (result.findings || [])) {
+      if (isWaived(findingKey(f))) waived.push(f);
+      else active.push(f);
+    }
+    if (!waived.length) return Object.assign({}, result, { waivedCount: 0, waivedFindings: [] });
+    const scored = computeAuditScore(active, result.drc, waived.length);
+    return Object.assign({}, result, {
+      score: scored.score,
+      verdict: scored.verdict,
+      verdictText: scored.verdictText,
+      verdictColor: scored.verdictColor,
+      counts: scored.counts,
+      waivedCount: waived.length,
+      waivedFindings: waived,
+      findings: active,
+    });
   }
 
   function round2(n) {
@@ -2150,6 +2218,7 @@
   }
 
   function buildSerpentineBump(seg, heightMm, baseMm, side, board, minClearMm) {
+    // 135° 高速蛇形等长包（优先 45° 梯形包，其次 135° 倒角长号包，绝不引入 90° 直角拐弯触发 HS-05！）
     const len = dist(seg.x1, seg.y1, seg.x2, seg.y2);
     if (len < baseMm + 0.6) return null;
     const ux = (seg.x2 - seg.x1) / len, uy = (seg.y2 - seg.y1) / len;
@@ -2159,11 +2228,43 @@
     const s1 = mid + baseMm * 0.5;
     const p1 = [seg.x1 + ux * s0, seg.y1 + uy * s0];
     const p4 = [seg.x1 + ux * s1, seg.y1 + uy * s1];
-    const p2 = [p1[0] + nx * heightMm, p1[1] + ny * heightMm];
-    const p3 = [p4[0] + nx * heightMm, p4[1] + ny * heightMm];
+
+    let innerPts = null;
+    let addedMm = 0;
+    let effHeight = heightMm;
+    if (baseMm >= 2 * heightMm + 0.30) {
+      // 标准 45° 梯形包：4 个 135° 钝角，仅 3 段凸包
+      const p2 = [p1[0] + ux * heightMm + nx * heightMm, p1[1] + uy * heightMm + ny * heightMm];
+      const p3 = [p4[0] - ux * heightMm + nx * heightMm, p4[1] - uy * heightMm + ny * heightMm];
+      innerPts = [p1, p2, p3, p4];
+      addedMm = round2((2 * Math.SQRT2 - 2) * heightMm);
+    } else {
+      const ch = Math.min(0.28, heightMm * 0.36, (baseMm - 0.30) * 0.25);
+      if (ch >= 0.14 && heightMm - 2 * ch >= 0.14 && baseMm - 4 * ch >= 0.24) {
+        // 135° 倒角长号包：全部 8 处拐角严格 135°
+        const q1 = [p1[0] + ux * ch + nx * ch, p1[1] + uy * ch + ny * ch];
+        const q2 = [p1[0] + ux * ch + nx * (heightMm - ch), p1[1] + uy * ch + ny * (heightMm - ch)];
+        const q3 = [p1[0] + ux * (2 * ch) + nx * heightMm, p1[1] + uy * (2 * ch) + ny * heightMm];
+        const q4 = [p4[0] - ux * (2 * ch) + nx * heightMm, p4[1] - uy * (2 * ch) + ny * heightMm];
+        const q5 = [p4[0] - ux * ch + nx * (heightMm - ch), p4[1] - uy * ch + ny * (heightMm - ch)];
+        const q6 = [p4[0] - ux * ch + nx * ch, p4[1] - uy * ch + ny * ch];
+        innerPts = [p1, q1, q2, q3, q4, q5, q6, p4];
+        addedMm = round2(2 * heightMm - 4 * (2 - Math.SQRT2) * ch);
+      } else {
+        const hEff = Math.min(heightMm, (baseMm - 0.30) * 0.5);
+        if (hEff < 0.22) return null;
+        effHeight = hEff;
+        const p2 = [p1[0] + ux * hEff + nx * hEff, p1[1] + uy * hEff + ny * hEff];
+        const p3 = [p4[0] - ux * hEff + nx * hEff, p4[1] - uy * hEff + ny * hEff];
+        innerPts = [p1, p2, p3, p4];
+        addedMm = round2((2 * Math.SQRT2 - 2) * hEff);
+      }
+    }
+    if (!innerPts || addedMm < 0.15) return null;
+
     const bb = board.outlineBbox;
     if (bb) {
-      for (const [qx, qy] of [p2, p3]) {
+      for (const [qx, qy] of innerPts) {
         if (qx < bb[0] + 0.55 || qx > bb[2] - 0.55 || qy < bb[1] + 0.55 || qy > bb[3] - 0.55) return null;
       }
     }
@@ -2171,28 +2272,22 @@
       traces: (board.traces || []).filter((t) => t.id !== seg.id),
     });
     const w = seg.w || 0.20;
-    const bumpSegs = [
-      [p1[0], p1[1], p2[0], p2[1]],
-      [p2[0], p2[1], p3[0], p3[1]],
-      [p3[0], p3[1], p4[0], p4[1]],
-    ];
+    const bumpSegs = [];
+    for (let i = 0; i < innerPts.length - 1; i++) {
+      bumpSegs.push([innerPts[i][0], innerPts[i][1], innerPts[i + 1][0], innerPts[i + 1][1]]);
+    }
     for (const [ax, ay, bx, by] of bumpSegs) {
       if (!isSegClear(ax, ay, bx, by, seg.layer, seg.net, w, checkBoard, null, minClearMm == null ? 0.20 : minClearMm)) {
         return null;
       }
     }
+    const fullSegs = [[seg.x1, seg.y1, p1[0], p1[1]]].concat(bumpSegs, [[p4[0], p4[1], seg.x2, seg.y2]]);
     return {
-      addedMm: round2(2 * heightMm),
+      addedMm,
       side,
-      heightMm: round2(heightMm),
+      heightMm: round2(effHeight),
       baseMm: round2(baseMm),
-      segs: [
-        [seg.x1, seg.y1, p1[0], p1[1]],
-        [p1[0], p1[1], p2[0], p2[1]],
-        [p2[0], p2[1], p3[0], p3[1]],
-        [p3[0], p3[1], p4[0], p4[1]],
-        [p4[0], p4[1], seg.x2, seg.y2],
-      ],
+      segs: fullSegs,
     };
   }
 
@@ -3026,9 +3121,10 @@
           let placedBump = false;
           for (const seg of candSegs) {
             const slen = dist(seg.x1, seg.y1, seg.x2, seg.y2);
-            const maxH = Math.min(2.6, Math.max(0.6, need * 0.52));
-            const hList = Array.from(new Set([round2(maxH), 2.0, 1.6, 1.2, 0.9, 0.6].filter((h) => h >= 0.5 && h <= maxH + 0.05)));
-            const baseMm = Math.min(1.4, Math.max(0.9, round2(slen * 0.36)));
+            const maxH = Math.min(2.6, Math.max(0.65, need * 0.72));
+            const hList = Array.from(new Set([round2(maxH), 2.0, 1.6, 1.2, 0.9, 0.65].filter((h) => h >= 0.5 && h <= maxH + 0.05)));
+            const baseMm = Math.min(Math.max(1.6, round2(slen * 0.45)), round2(slen - 0.7));
+            if (baseMm < 1.0) continue;
             let plan = null;
             for (const h of hList) {
               for (const side of [1, -1]) {
@@ -3052,7 +3148,7 @@
               const chk = await checkDrcCount(api);
               if (chk && currDrcCount != null && chk.count > currDrcCount) {
                 await rollbackGroup(api, grp);
-                tx.attempts.push(`${f.ruleId} ${shortNet} U型绕线 (+${plan.addedMm}mm): DRC ${currDrcCount}→${chk.count} 已回退`);
+                tx.attempts.push(`${f.ruleId} ${shortNet} 135°蛇形绕线 (+${plan.addedMm}mm): DRC ${currDrcCount}→${chk.count} 已回退`);
                 usedIds.add(seg.id);
                 continue;
               }
@@ -3078,9 +3174,9 @@
           if (!placedBump) break;
         }
         if (bumps > 0) {
-          tx.actions.push(`[策略: 蛇形等长] ${shortNet} 添加 ${bumps} 处 U 型绕线（+${addedTotal.toFixed(2)} mm，对标 ${longNet}；残余差 ${Math.max(0, skew - addedTotal).toFixed(2)} mm）`);
+          tx.actions.push(`[策略: 蛇形等长] ${shortNet} 添加 ${bumps} 处 135° 蛇形绕线（+${addedTotal.toFixed(2)} mm，对标 ${longNet}；残余差 ${Math.max(0, skew - addedTotal).toFixed(2)} mm）`);
         } else {
-          tx.skipped.push(`${f.ruleId} ${shortNet}/${longNet}：周边走线密集，未找到净空 U 型绕线走廊，未改动`);
+          tx.skipped.push(`${f.ruleId} ${shortNet}/${longNet}：周边走线密集，未找到净空 135° 蛇形绕线走廊，未改动`);
         }
       }
     }
@@ -3155,8 +3251,9 @@
 
   function renderAiFixPrompt(result, board) {
     const actionable = (result.findings || []).filter((f) => f.severity === 'P0' || f.severity === 'P1');
+    const waiveNote = result.waivedCount > 0 ? `；已排除 ${result.waivedCount} 项工程师豁免` : '';
     const lines = [
-      `你是资深硬件/PCB 工程师，请直接协助修复嘉立创 EDA 专业版工程 **${result.boardName}** 的下单前体检风险（当前：照妖镜评分 **${result.score}/100**，${result.verdictText}；原生 DRC：${result.drc.executed ? (result.drc.count === 0 ? '0 错误' : result.drc.count + ' 项违规') : '未执行'}）。`,
+      `你是资深硬件/PCB 工程师，请直接协助修复嘉立创 EDA 专业版工程 **${result.boardName}** 的下单前体检风险（当前：照妖镜评分 **${result.score}/100**，${result.verdictText}；原生 DRC：${result.drc.executed ? (result.drc.count === 0 ? '0 错误' : result.drc.count + ' 项违规') : '未执行'}${waiveNote}）。`,
       '',
       '> 安全前提：**修改前先另存/备份工程副本**；每执行一步变更必须立刻跑 `eda.pcb_Drc.check(true, false, true)`，若错误数增加必须立即回滚该步。',
     ];
@@ -3266,6 +3363,13 @@
         lines.push('');
       });
     }
+    if (result.waivedFindings && result.waivedFindings.length) {
+      lines.push(`## 工程师豁免项（${result.waivedFindings.length} 项，不计入扣分与自动修复）`, '');
+      result.waivedFindings.forEach((f, idx) => {
+        lines.push(`${idx + 1}. [${f.severity} / ${f.ruleId}] ${f.title}（${f.target || '-'}）`);
+      });
+      lines.push('');
+    }
     lines.push('---', '由开源工具 **LCEDA-Bringup 下单前照妖镜** 生成 · https://github.com/Wyy3119/lceda-bringup');
     return lines.join('\n');
   }
@@ -3357,7 +3461,8 @@
     // Footer
     ctx.fillStyle = '#64748B';
     ctx.font = '18px "Microsoft YaHei", sans-serif';
-    ctx.fillText('纯本地运行 · 不上传图纸 · 开源 MIT · github.com/Wyy3119/lceda-bringup', 56, 692);
+    const wFoot = result.waivedCount > 0 ? ` · 含 ${result.waivedCount} 项工程师豁免` : '';
+    ctx.fillText(`纯本地运行 · 不上传图纸 · 开源 MIT · github.com/Wyy3119/lceda-bringup${wFoot}`, 56, 692);
     ctx.fillText(`v${result.version}`, 965, 692);
     return canvas;
   }
@@ -4515,6 +4620,8 @@
     parsePolygonToRing,
     supplementFromDocumentSource,
     buildAuditResult,
+    findingKey,
+    applyWaivers,
     extractBoardFromEda,
     focusFindingOnCanvas,
     focusBomItemOnCanvas,

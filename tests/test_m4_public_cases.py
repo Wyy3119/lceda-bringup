@@ -29,8 +29,8 @@ class TestM4PublicCasesAndBlindRegressions(unittest.TestCase):
         eprj = ROOT / "cases" / "01_stm32_sensor_node" / "stm32_sensor_node.eprj3"
         proj = load_project(eprj)
         self.assertEqual(proj.parse_errors, 0)
-        self.assertEqual(len(proj.components), 20)
-        self.assertEqual(len(proj.pads), 58)
+        self.assertEqual(len(proj.components), 21)
+        self.assertEqual(len(proj.pads), 60)
 
         audit = run_circuit_audit(proj)
         self.assertTrue(audit["summary"]["passed_no_p0"])
@@ -117,6 +117,37 @@ class TestM4PublicCasesAndBlindRegressions(unittest.TestCase):
             self.assertEqual(len(proj.pads), 2)
             self.assertEqual(proj.component_by_designator()["DC1"].part_number, "DC005-T20")
             self.assertEqual(proj.all_nets(), {"VCC_IN", "GND"})
+
+    def test_v4140_mixed_case_net_normalization_regression(self):
+        """V4.1.140 .epru 回归：PAD_NET 保留混合大小写（power_VCC/Uo1）而 LINE/VIA 存全大写（POWER_VCC/UO1）时必须归一化对齐。"""
+        with tempfile.TemporaryDirectory() as td:
+            epru = Path(td) / "v4140_case.epru"
+            records = [
+                ({"type": "DOCHEAD", "ticket": 1}, {"docType": "DEVICE", "uuid": "dev_r"}),
+                ({"type": "META", "ticket": 2, "id": "META"}, {"title": "IMP_R", "tags": ["电阻"], "attributes": {"Footprint": "fp_r"}}),
+                ({"type": "DOCHEAD", "ticket": 3}, {"docType": "FOOTPRINT", "uuid": "fp_r"}),
+                ({"type": "META", "ticket": 4, "id": "META"}, {"title": "R0805"}),
+                ({"type": "PAD", "ticket": 5, "id": "p1"}, {"num": "1", "layerId": 1, "centerX": -40, "centerY": 0, "defaultPad": {"width": 40, "height": 50}}),
+                ({"type": "PAD", "ticket": 6, "id": "p2"}, {"num": "2", "layerId": 1, "centerX": 40, "centerY": 0, "defaultPad": {"width": 40, "height": 50}}),
+                ({"type": "DOCHEAD", "ticket": 7}, {"docType": "PCB", "uuid": "pcb_case"}),
+                ({"type": "COMPONENT", "ticket": 8, "id": "c1"}, {"layerId": 1, "x": 500, "y": 500, "angle": 0, "attrs": {}}),
+                ({"type": "ATTR", "ticket": 9, "id": "a1"}, {"parentId": "c1", "key": "Designator", "value": "R1"}),
+                ({"type": "ATTR", "ticket": 10, "id": "a2"}, {"parentId": "c1", "key": "Device", "value": "dev_r"}),
+                ({"type": "PAD_NET", "ticket": 11, "id": '["PAD_NET","c1","1","p1"]'}, {"padNet": "power_VCC"}),
+                ({"type": "PAD_NET", "ticket": 12, "id": '["PAD_NET","c1","2","p2"]'}, {"padNet": "Uo1"}),
+                ({"type": "LINE", "ticket": 13, "id": "l1"}, {"netName": "POWER_VCC", "layerId": 1, "startX": 460, "startY": 500, "endX": 200, "endY": 500, "width": 10}),
+                ({"type": "LINE", "ticket": 14, "id": "l2"}, {"netName": "UO1", "layerId": 1, "startX": 540, "startY": 500, "endX": 800, "endY": 500, "width": 10}),
+                ({"type": "VIA", "ticket": 15, "id": "v1"}, {"netName": "POWER_VCC", "centerX": 200, "centerY": 500, "holeDiameter": 12, "viaDiameter": 24}),
+            ]
+            epru.write_text(
+                "\n".join(f"{json.dumps(h)}||{json.dumps(b, ensure_ascii=False)}|" for h, b in records) + "\n",
+                encoding="utf-8",
+            )
+            proj = load_project(epru)
+            self.assertEqual(proj.parse_errors, 0)
+            self.assertEqual(proj.all_nets(), {"power_VCC", "Uo1"})
+            self.assertEqual({t.net for t in proj.traces}, {"power_VCC", "Uo1"})
+            self.assertEqual(proj.vias[0].net, "power_VCC")
 
     def test_passive_fpc_board_dft_fallback_and_grouped_drc_count(self):
         """盲测回归：纯无源排线板（无电源/总线命名）自动纳入普通信号网；DRC 分组违规按 count 精确汇总。"""

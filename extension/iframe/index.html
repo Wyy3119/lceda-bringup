@@ -224,6 +224,22 @@
   let activeFilter = 'ALL';
   let auditQuery = '';
   let bomQuery = '';
+  let waivedMap = {};
+
+  function loadWaivers(boardName) {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem('lceda_bringup_waive_' + (boardName || 'pcb'));
+      waivedMap = raw ? JSON.parse(raw) : {};
+    } catch (_) { waivedMap = {}; }
+  }
+  function saveWaivers(boardName) {
+    try {
+      if (window.localStorage) window.localStorage.setItem('lceda_bringup_waive_' + (boardName || 'pcb'), JSON.stringify(waivedMap));
+    } catch (_) {}
+  }
+  function effectiveResult() {
+    return lastResult ? M.applyWaivers(lastResult, waivedMap) : null;
+  }
 
   function getProbeRec(id) {
     const v = probeStatus[id];
@@ -249,6 +265,7 @@
     if (fresh && (fresh.components.length || fresh.traces.length)) {
       if (lastBoard && lastBoard.drc) fresh.drc = lastBoard.drc;
       lastBoard = fresh;
+      loadWaivers(lastBoard.name);
       lastResult = M.buildAuditResult(lastBoard);
       return true;
     }
@@ -275,9 +292,10 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function filteredFindings() {
-    if (!lastResult) return [];
-    let list = lastResult.findings;
+  function filteredFindings(res) {
+    const src = res || effectiveResult();
+    if (!src) return [];
+    let list = src.findings;
     if (activeFilter === 'P0') list = list.filter((f) => f.severity === 'P0');
     else if (activeFilter === 'P1') list = list.filter((f) => f.severity === 'P1');
     else if (activeFilter === 'HS') list = list.filter((f) => f.isHighSpeed);
@@ -290,11 +308,11 @@
   }
 
   function render() {
-    if (!lastResult) return;
-    const r = lastResult;
+    const r = effectiveResult();
+    if (!r) return;
     const drcLabel = !r.drc.executed ? '未执行' : (r.drc.count === 0 ? '0 错误 ✅' : `${r.drc.count} 项违规`);
     const drcColor = !r.drc.executed ? '#64748B' : (r.drc.count === 0 ? '#059669' : '#DC2626');
-    const items = filteredFindings();
+    const items = filteredFindings(r);
 
     boardMeta.textContent = `${r.boardName} · ${r.stats.components} 器件 / ${r.stats.traces} 走线 / ${r.elapsedMs} ms`;
 
@@ -306,16 +324,36 @@
       ['DFT', `可测性 (${r.counts.info})`],
     ].map(([k, lbl]) => `<span class="pill ${activeFilter === k ? 'active' : ''}" data-filter="${k}">${esc(lbl)}</span>`).join('');
 
+    const waivedBarHtml = r.waivedCount > 0 ? `
+      <div class="review-bar" style="background:#F8FAFC;border-color:#CBD5E1;color:#475569;margin-bottom:8px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <span style="font-size:12px;font-weight:700">🙈 已豁免 ${r.waivedCount} 项（不计入扣分、试修与 AI 修复）</span>
+          <button id="btnRestoreAllWaivers" style="font-size:11px;padding:2px 8px">全部恢复</button>
+        </div>
+        <details style="margin-top:4px;font-size:11px">
+          <summary style="cursor:pointer;color:#64748B">展开查看 / 单独恢复已豁免项</summary>
+          <div style="margin-top:4px;display:flex;flex-direction:column;gap:4px">
+            ${(r.waivedFindings || []).map((wf) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;background:#fff;border:1px solid #E2E8F0;border-radius:6px;padding:4px 8px">
+                <span><b>[${esc(wf.severity)}/${esc(wf.ruleId)}]</b> ${esc(wf.title)}</span>
+                <button class="unwaive-btn" data-wkey="${esc(M.findingKey(wf))}" style="font-size:11px;padding:1px 7px;flex-shrink:0">恢复</button>
+              </div>`).join('')}
+          </div>
+        </details>
+      </div>` : '';
+
     const cardsHtml = items.length ? items.map((f, idx) => {
       const hasFocus = Boolean(f.locationMm || (f.nets && f.nets.length) || (f.targetPids && f.targetPids.length));
       const loc = f.locationMm
         ? `📍 点击缩放画布定位 (${f.locationMm[0]}, ${f.locationMm[1]}) mm${f.ruleId === 'POUR-02' ? '（自动切到对应铜层）' : ''}`
         : (hasFocus ? '📍 点击高亮相关网络' : 'ℹ️ 工程结构提醒（无需画布定位）');
+      const wKey = M.findingKey(f);
       return `<div class="card ${esc(f.severity)}" data-idx="${idx}"${hasFocus ? '' : ' style="cursor:default"'}>
         <div class="card-hd">
           <span class="badge ${esc(f.severity)}">${esc(f.severity)}</span>
           <span class="rule">${esc(f.ruleId)}</span>
-          <span class="title">${esc(f.title)}</span>
+          <span class="title" style="flex:1">${esc(f.title)}</span>
+          <button class="waive-btn" data-wkey="${esc(wKey)}" title="标记为工程师已核验豁免（本地记住，随时可恢复）" style="padding:1px 7px;font-size:11px;color:#64748B;border:1px solid #CBD5E1;border-radius:6px;background:#fff;flex-shrink:0">忽略</button>
         </div>
         <div class="row"><b>焊出来会怎样：</b>${esc(f.impact)}</div>
         <div class="row"><b>怎么改：</b>${esc(f.fix)}</div>
@@ -366,6 +404,7 @@
       </div>
       <div class="filters">${filtersHtml}</div>
       <div style="margin-bottom:8px"><input id="auditSearch" type="text" value="${esc(auditQuery)}" placeholder="搜索规则 / 位号 / 网络，如：LED-01、NET-01、U1、3V3" style="width:100%;padding:6px 10px;border:1px solid #CBD5E1;border-radius:8px;font-size:12px" /></div>
+      ${waivedBarHtml}
       <div class="list">${cardsHtml}</div>
       <div class="foot">纯本地运行 · 不上传图纸 · 仅做几何防呆，不编造假阻抗数值${r.stats.planeCheckActive ? '' : ' · 未检测到地铜皮（跨分割检查已跳过）'} · v${esc(r.version)}</div>
     `;
@@ -398,6 +437,33 @@
     app.querySelectorAll('.pill').forEach((el) => {
       el.addEventListener('click', () => {
         activeFilter = el.getAttribute('data-filter');
+        render();
+      });
+    });
+
+    const btnRestoreAll = document.getElementById('btnRestoreAllWaivers');
+    if (btnRestoreAll) btnRestoreAll.addEventListener('click', () => {
+      waivedMap = {};
+      saveWaivers(r.boardName);
+      render();
+    });
+    app.querySelectorAll('.waive-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const k = btn.getAttribute('data-wkey');
+        if (!k) return;
+        waivedMap[k] = true;
+        saveWaivers(r.boardName);
+        render();
+      });
+    });
+    app.querySelectorAll('.unwaive-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const k = btn.getAttribute('data-wkey');
+        if (!k) return;
+        delete waivedMap[k];
+        saveWaivers(r.boardName);
         render();
       });
     });
@@ -454,6 +520,7 @@
         return;
       }
       lastBoard = board;
+      loadWaivers(board.name);
       lastResult = M.buildAuditResult(board);
       render();
     } catch (err) {
@@ -846,7 +913,7 @@
     if (!lastBoard) await scan();
     if (!lastBoard) return;
     loadProbeStatus(lastBoard.name);
-    bringupPlan = M.buildBringupPlan(lastBoard, lastResult);
+    bringupPlan = M.buildBringupPlan(lastBoard, effectiveResult());
     renderBringupView();
   }
 
@@ -854,14 +921,15 @@
   document.getElementById('btnBom').addEventListener('click', () => runBomScan(false));
   document.getElementById('btnBringup').addEventListener('click', openBringup);
   document.getElementById('btnAutoFix').addEventListener('click', async () => {
-    if (!lastResult || !lastBoard) return;
+    const eff = effectiveResult();
+    if (!eff || !lastBoard) return;
     if (pendingTx) {
       app.scrollTop = 0;
       return;
     }
     app.innerHTML = '<div class="status">正在画布上执行可回退试修（不自动保存）并复跑严格 DRC…</div>';
     try {
-      pendingTx = await M.applyPreviewFixes(lastResult, lastBoard);
+      pendingTx = await M.applyPreviewFixes(eff, lastBoard);
       const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
       if (api) {
         lastBoard = await M.extractBoardFromEda(api, false);
@@ -877,9 +945,10 @@
   });
   document.getElementById('btnClear').addEventListener('click', () => M.clearCanvasFocus());
   document.getElementById('btnAiFix').addEventListener('click', async (ev) => {
-    if (!lastResult) return;
+    const eff = effectiveResult();
+    if (!eff) return;
     const btn = ev.currentTarget;
-    const prompt = M.renderAiFixPrompt(lastResult, lastBoard);
+    const prompt = M.renderAiFixPrompt(eff, lastBoard);
     let copied = false;
     try {
       const api = (typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null);
@@ -913,17 +982,19 @@
     }
   });
   document.getElementById('btnMd').addEventListener('click', async () => {
-    if (!lastResult) return;
-    const blob = new Blob([M.renderMarkdownReport(lastResult)], { type: 'text/markdown;charset=utf-8' });
-    await saveBlob(blob, `${lastResult.boardName}_照妖镜报告.md`);
+    const eff = effectiveResult();
+    if (!eff) return;
+    const blob = new Blob([M.renderMarkdownReport(eff)], { type: 'text/markdown;charset=utf-8' });
+    await saveBlob(blob, `${eff.boardName}_照妖镜报告.md`);
   });
   document.getElementById('btnCard').addEventListener('click', async () => {
-    if (!lastResult) return;
+    const eff = effectiveResult();
+    if (!eff) return;
     const canvas = document.getElementById('shareCanvas');
-    M.renderShareCardCanvas(lastResult, canvas);
+    M.renderShareCardCanvas(eff, canvas);
     await new Promise((resolve) => {
       canvas.toBlob(async (blob) => {
-        if (blob) await saveBlob(blob, `${lastResult.boardName}_投板体检卡.png`);
+        if (blob) await saveBlob(blob, `${eff.boardName}_投板体检卡.png`);
         resolve();
       }, 'image/png');
     });

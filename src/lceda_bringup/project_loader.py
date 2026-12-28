@@ -717,6 +717,34 @@ def load_project(path: Path | str, pcb_name: Optional[str] = None) -> BoardProje
         if rings and bb:
             copper_regions.append(CopperRegion(id=pid, net=p_net, layer_id=p_lid, kind="pour", rings_mm=rings, bbox_mm=bb))
 
+    # 3.55 统一大小写网络名（兼容嘉立创 V4.1.140+ 中 PAD_NET 保留混合大小写而 LINE/VIA 存全大写的情况）
+    canonical_nets: Dict[str, str] = {}
+    for p in all_pads:
+        if p.net:
+            canonical_nets.setdefault(p.net.upper(), p.net)
+    for t in traces:
+        if t.net:
+            canonical_nets.setdefault(t.net.upper(), t.net)
+    for v in vias:
+        if v.net:
+            canonical_nets.setdefault(v.net.upper(), v.net)
+    for r in copper_regions:
+        if r.net:
+            canonical_nets.setdefault(r.net.upper(), r.net)
+    if canonical_nets:
+        for p in all_pads:
+            if p.net:
+                p.net = canonical_nets[p.net.upper()]
+        for t in traces:
+            if t.net:
+                t.net = canonical_nets[t.net.upper()]
+        for v in vias:
+            if v.net:
+                v.net = canonical_nets[v.net.upper()]
+        for r in copper_regions:
+            if r.net:
+                r.net = canonical_nets[r.net.upper()]
+
     # 3.6 解析物理叠层顺序（zIndex >= 1000 且对应铜箔层 ID）与真实介质配置标志
     stackup_order = [
         lid for _, lid, _, _ in sorted(

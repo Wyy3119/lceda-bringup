@@ -25,7 +25,43 @@ _CAN_LOGIC_RE = re.compile(r"(^|[_-])(FD)?CAN\d*[_-]?(TXD?|RXD?)\d*($|[_-])", re
 _USB_CC_RE = re.compile(r"(^|[_-])(USB|TYPEC|USBC)?[_-]?(CC[12])$", re.IGNORECASE)
 _BOOT_RE = re.compile(r"(^|[_-])(BOOT\d*|STRAPPING)\d*$", re.IGNORECASE)
 _NON_MCU_BOOT_RE = re.compile(r"(BUCK|BOOST|DCDC|SW|DRV|GATE|BST|PWR|TPS|MP\d|XL\d|LM\d|SY\d)[_-]?BOOT", re.IGNORECASE)
-_RESET_RE = re.compile(r"(^|[_-])(NRST|RST|RESET|EN_RST)\d*$", re.IGNORECASE)
+_RESET_RE = re.compile(r"^(?:MCU_|STM_|ESP_|SYS_|CPU_)?(NRST|NRESET|RST_N|RESET_N|CHIP_EN|CHIP_PU)$", re.IGNORECASE)
+_LED_SKIP_META_RE = re.compile(r"WS2812|SK6812|APA102|RGB.?IC|BUILTIN|内置电阻|\b(5V|12V|24V)\b", re.IGNORECASE)
+_CRIT_SINGLE_NET_RE = re.compile(
+    r"(^|[_-])(I2C\d*|IIC\d*|SDA|SCL|SPI\d*|MOSI|MISO|SCK|SCLK|UART\d*|USART\d*|TXD?|RXD?|USB|DP|DM|D[+-]|CC[12]|CAN|RS485|485|SWDIO|SWCLK|SWO|JTAG|NRST|NRESET|RST_N|BOOT\d*|VBUS|3V3|3\.3V|V3P3|5V|12V|24V|1V8|VBAT|VSYS|XTAL|OSC|HSE|LSE)([_-]|\d|$)",
+    re.IGNORECASE,
+)
+_SKIP_SINGLE_NET_RE = re.compile(r"^(NC|DNC|N\.C\.|FREE|UNUSED|SPARE|TEST|TP|ANT|\$)", re.IGNORECASE)
+
+
+def _is_likely_typo_twin(a: str, b: str) -> bool:
+    """判定两个归一化网络名是否为单字符拼写错误双生网（排除仅总线编号数字不同的网，如 I2C1 vs I2C3）。"""
+    if a == b:
+        return True
+    if len(a) < 5 or len(b) < 5 or abs(len(a) - len(b)) > 1:
+        return False
+    i = j = diffs = 0
+    diff_digit_only = False
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+            continue
+        diffs += 1
+        if diffs > 1:
+            return False
+        if len(a) == len(b):
+            if a[i].isdigit() and b[j].isdigit():
+                diff_digit_only = True
+            i += 1
+            j += 1
+        elif len(a) > len(b):
+            i += 1
+        else:
+            j += 1
+    if i < len(a) or j < len(b):
+        diffs += 1
+    return diffs == 1 and not diff_digit_only
 
 
 _NON_POWER_PREFIX_RE = re.compile(
@@ -504,6 +540,130 @@ def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> 
             "advisory": True,
         })
 
+    # 7.8 LED-01: 2 脚普通 LED 直连电源轨与 GND（缺限流电阻，P0 致命）
+    pads_by_des: Dict[str, List[Any]] = defaultdict(list)
+    for p in project.pads:
+        if p.designator and p.designator != "BOARD":
+            pads_by_des[p.designator].append(p)
+
+    for comp in project.components:
+        if comp.role != "led":
+            continue
+        meta = f"{comp.part_number} {comp.value} {comp.footprint_name} {' '.join(comp.tags)}"
+        if _LED_SKIP_META_RE.search(meta):
+            continue
+        cpads = pads_by_des.get(comp.designator, [])
+        cnets = sorted({p.net for p in cpads if p.net})
+        if len(cpads) > 2 or len(cnets) != 2:
+            continue
+        p_net = next((n for n in cnets if is_power_net(n)), "")
+        g_net = next((n for n in cnets if is_gnd_net(n)), "")
+        if p_net and g_net:
+            findings.append({
+                "rule_id": "LED-01",
+                "severity": "P0",
+                "category": "power",
+                "net": f"{p_net}/{g_net}",
+                "target": comp.display_label(),
+                "message": f"LED {comp.display_label()} 直连 {p_net} 与 {g_net} 且未串联限流电阻，上电必过流烧毁，请串联 330Ω~2.2kΩ 限流电阻",
+                "advisory": False,
+                "location": {"x_mm": round(comp.x_mm, 3), "y_mm": round(comp.y_mm, 3), "layer_id": comp.layer_id},
+            })
+
+    # 7.9 NET-01: 关键命名网络仅连接 1 个焊盘且命中单字符拼写双生网（防重命名拼错断开，原生 DRC 易漏报）
+    net_pad_map: Dict[str, List[Any]] = defaultdict(list)
+    for p in project.pads:
+        des = p.designator or ""
+        if not des or des == "BOARD" or re.match(r"^(MH|H|MNT|FID|HOLE)\d*$", des, re.IGNORECASE) or not p.net:
+            continue
+        net_pad_map[p.net].append(p)
+    multi_pad_nets = [n for n, ps in net_pad_map.items() if len(ps) >= 2]
+    single_pad_named_nets: List[str] = []
+    typo_hits: List[Tuple[str, Any, str]] = []
+    for net, ps in sorted(net_pad_map.items()):
+        if len(ps) != 1 or _SKIP_SINGLE_NET_RE.match(net) or is_gnd_net(net) or not _CRIT_SINGLE_NET_RE.search(net):
+            continue
+        p0 = ps[0]
+        if re.match(r"^TP\d*", p0.designator or "", re.IGNORECASE):
+            continue
+        nk = re.sub(r"[^A-Z0-9]", "", net.upper())
+        twin = next(
+            (m for m in multi_pad_nets if m != net and _is_likely_typo_twin(nk, re.sub(r"[^A-Z0-9]", "", m.upper()))),
+            "",
+        )
+        if twin:
+            typo_hits.append((net, p0, twin))
+        else:
+            single_pad_named_nets.append(net)
+    for net, p0, twin in typo_hits[:4]:
+        findings.append({
+            "rule_id": "NET-01",
+            "severity": "P1",
+            "category": "interface",
+            "net": net,
+            "target": f"{net} @ {p0.designator}.{p0.pad_num}",
+            "message": f"关键网络 {net} 全板仅接 {p0.designator}.{p0.pad_num}，疑似与同板网络 {twin} 拼写不一致导致断路（原生 DRC 不会报错）",
+            "advisory": True,
+            "location": {"x_mm": round(p0.x_mm, 3), "y_mm": round(p0.y_mm, 3), "layer_id": p0.layer_id},
+        })
+
+    # 7.10 MCU-02: 主控复位脚（NRST / CHIP_EN / CHIP_PU）悬空无外部上拉与 RC 去耦电容
+    resistors_all = [c for c in project.components if c.role == "resistor"]
+    capacitors_all = [c for c in project.components if c.role == "capacitor"]
+    for net in sorted(all_nets):
+        if not _RESET_RE.match(net):
+            continue
+        on_ic = any(comp_map.get(des) and comp_map[des].role == "ic" and net in nets for des, nets in comp_nets.items())
+        if not on_ic:
+            continue
+        has_pullup = any(
+            net in comp_nets.get(r.designator, set()) and any(is_power_net(x) for x in comp_nets.get(r.designator, set()))
+            for r in resistors_all
+        )
+        has_gnd_cap = any(
+            net in comp_nets.get(cp.designator, set()) and any(is_gnd_net(x) for x in comp_nets.get(cp.designator, set()))
+            for cp in capacitors_all
+        )
+        if not has_pullup and not has_gnd_cap:
+            findings.append({
+                "rule_id": "MCU-02",
+                "severity": "P1",
+                "category": "mcu",
+                "net": net,
+                "target": net,
+                "message": f"主控复位脚 {net} 既无外部上拉电阻也无对地 RC 去耦电容，抗扰/ESD 能力弱易随机复位，建议补 10kΩ 上拉与 100nF 对地电容",
+                "advisory": True,
+            })
+
+    # 7.11 THM-01: IC/稳压器大面积 SMD GND 散热焊盘（≥ 4.0 mm²）缺少接地散热过孔
+    thm_seen: Set[Tuple[str, str]] = set()
+    for p in project.pads:
+        if p.hole_mm > 0 or p.layer_id not in (1, 2) or not is_gnd_net(p.net):
+            continue
+        area = p.width_mm * p.height_mm
+        if area < 4.0:
+            continue
+        comp = comp_map.get(p.designator)
+        if not comp or comp.role not in ("ic", "regulator"):
+            continue
+        tkey = (p.designator, p.pad_num)
+        if tkey in thm_seen:
+            continue
+        hw = p.width_mm * 0.5 + 0.35
+        hh = p.height_mm * 0.5 + 0.35
+        if not any(abs(vx - p.x_mm) <= hw and abs(vy - p.y_mm) <= hh for vx, vy in gnd_vias):
+            thm_seen.add(tkey)
+            findings.append({
+                "rule_id": "THM-01",
+                "severity": "P1",
+                "category": "power",
+                "net": p.net,
+                "target": f"{p.designator}.{p.pad_num or 'EP'}",
+                "message": f"散热焊盘 {p.designator}.{p.pad_num or 'EP'}（{p.width_mm:.1f}×{p.height_mm:.1f} mm）未打接地散热过孔，芯片带载发热易过温或回流阻抗偏大",
+                "advisory": True,
+                "location": {"x_mm": round(p.x_mm, 3), "y_mm": round(p.y_mm, 3), "layer_id": p.layer_id},
+            })
+
     # 8. DFT-01: 关键电源轨专用测试点覆盖率统计（信息级提示）
     rails_without_tp = [r["net"] for r in power_tree["power_rails"] if not r["dedicated_testpoints"]]
 
@@ -539,6 +699,7 @@ def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> 
             "power_rail_count": len(power_tree["power_rails"]),
             "power_rails_with_tp": len(power_tree["power_rails"]) - len(rails_without_tp),
             "rails_missing_dedicated_tp": rails_without_tp,
+            "single_pad_named_nets": single_pad_named_nets[:8],
         },
         "highspeed": hs_summary,
         "summary": {

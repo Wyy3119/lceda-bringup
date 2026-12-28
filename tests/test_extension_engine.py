@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.25.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.26.0.eext"
 
 
 def _find_node() -> str | None:
@@ -1085,6 +1085,53 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   // Rollback cleans everything back cleanly
   await M.rollbackPreviewFixes(tx25, mockFix25);
   assert.strictEqual(f25CreatedVias.length, 0, 'rollback must remove all thermal vias');
+
+  // 24. v0.26.0: V4.1.140 mixed-case net normalization + 135° chamfered serpentine (zero HS-05 regression) + engineer waivers
+  const caseRes = M.buildAuditResult({
+    name: 'v4140_mixed_case',
+    components: [
+      { id: 'u1', designator: 'U1', name: 'LM324', role: 'ic', x: 10, y: 10, layer: 1 },
+      { id: 'c1', designator: 'C1', name: '100nF', role: 'capacitor', x: 11, y: 10, layer: 1 },
+    ],
+    pads: [
+      { id: 'p1', designator: 'U1', padNum: '4', net: 'power_VCC', x: 10, y: 10, w: 0.6, h: 0.6, layer: 1 },
+      { id: 'p2', designator: 'C1', padNum: '1', net: 'power_VCC', x: 11, y: 10, w: 0.6, h: 0.6, layer: 1 },
+      { id: 'p3', designator: 'C1', padNum: '2', net: 'power_GND', x: 12, y: 10, w: 0.6, h: 0.6, layer: 1 },
+    ],
+    traces: [
+      { id: 't1', net: 'POWER_VCC', layer: 1, x1: 10, y1: 10, x2: 11, y2: 10, w: 0.4 },
+    ],
+    vias: [{ id: 'v1', net: 'POWER_GND', x: 12, y: 10, d: 0.6, hd: 0.3 }],
+    copperRegions: [], keepouts: [], outlineBbox: [0, 0, 30, 20], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+  });
+  assert.strictEqual(caseRes.stats.nets, 2, 'V4.1.140 mixed-case power_VCC/POWER_VCC must normalize to 2 nets, got ' + caseRes.stats.nets);
+
+  // 135° chamfered serpentine must NEVER trigger HS-05 90° bend!
+  const serpBoard = {
+    name: 'serp_135',
+    components: [], pads: [], vias: [], copperRegions: [], keepouts: [],
+    outlineBbox: [0, 0, 50, 30], stackupOrder: [1, 2], drc: { executed: true, count: 0 },
+    traces: [
+      { id: 'sp1', net: 'PCIE_TX0_P', layer: 1, x1: 5, y1: 10, x2: 20, y2: 10, w: 0.15 },
+      { id: 'sn1', net: 'PCIE_TX0_N', layer: 1, x1: 5, y1: 12, x2: 23, y2: 12, w: 0.15 },
+    ],
+  };
+  const bump = M.buildSerpentineBump(serpBoard.traces[0], 1.5, 4.0, -1, serpBoard, 0.18);
+  assert.ok(bump && bump.addedMm >= 1.1, '45° trapezoid bump must add >=1.1mm, got ' + JSON.stringify(bump));
+  const afterSerp = M.buildAuditResult(Object.assign({}, serpBoard, {
+    traces: [serpBoard.traces[1]].concat(bump.segs.map((s, i) => ({ id: 'ns' + i, net: 'PCIE_TX0_P', layer: 1, x1: s[0], y1: s[1], x2: s[2], y2: s[3], w: 0.15 }))),
+  }));
+  assert.strictEqual(afterSerp.findings.filter(f => f.ruleId === 'HS-05').length, 0, '135° serpentine must produce 0 HS-05 bend findings');
+
+  // Engineer waivers recalculate score/verdict, hide from AI fix prompt, and disclose transparently in Markdown
+  const wKey = M.findingKey(r25.findings.find(f => f.ruleId === 'THM-01'));
+  const waivedRes = M.applyWaivers(r25, { [wKey]: true });
+  assert.strictEqual(waivedRes.waivedCount, 1);
+  assert.ok(waivedRes.score > r25.score, 'waiving a P1 finding must raise score');
+  const waivedAi = M.renderAiFixPrompt(waivedRes, fixBoard25);
+  assert.ok(!waivedAi.includes('THM-01') && waivedAi.includes('已排除 1 项工程师豁免'), 'AI fix prompt must exclude waived THM-01 and note waiver count');
+  const waivedMd = M.renderMarkdownReport(waivedRes);
+  assert.ok(waivedMd.includes('工程师豁免项（1 项') && waivedMd.includes('THM-01'), 'Markdown report must transparently audit waived findings');
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
