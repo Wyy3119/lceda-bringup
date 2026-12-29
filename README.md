@@ -2,19 +2,23 @@
 
 > **#嘉立创EDA AI生态热身赛** · 工具生态赛道（100% 原创开源项目 · MIT 协议） · [演示视频（抖音）](https://www.douyin.com/video/7720880205228707098) · [真实 AI/开源板盲测报告](docs/benchmarks/real_rev1_blind_test.md)
 
-## 原生插件：下单前照妖镜（`.eext`，`v0.27.0` 零环境即装即用）
+## 原生插件：下单前照妖镜（`.eext`，`v0.28.0` 零环境即装即用）
 
-**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.27.0.eext`](extension/dist/lceda-bringup-mirror_v0.27.0.eext)**（纯本地运行、零 Python/服务器依赖，含 `CHANGELOG.md` 满足 [扩展市场上架规范](docs/MARKETPLACE_PUBLISH.md)）：
+**「DRC 通过 ≠ 焊出来能用！」** 除命令行与 MCP Server 外，`lceda-bringup` 现已内置嘉立创 EDA 专业版原生插件 **[`extension/dist/lceda-bringup-mirror_v0.28.0.eext`](extension/dist/lceda-bringup-mirror_v0.28.0.eext)**（纯本地运行、零 Python/服务器依赖，含 `CHANGELOG.md` 满足 [扩展市场上架规范](docs/MARKETPLACE_PUBLISH.md)）：
 
-- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.27.0.eext` 启用；
-- 顶部三大闭环入口：**① 体检 & 试修**（毫秒级对照原生严格 DRC 与照妖镜评分，标出 **`LED-01`、`NET-01`、`MCU-02`、`THM-01`、`HS-09`** 等盲区规则，与 Python CLI/MCP 全规则对齐；「试修」支持 **`THM-01` 散热焊盘自动打地孔阵列、`HS-05` 直角切 45° 倒角、`HS-06` 孤立残桩清理、`HS-01` 135° 倒角高速蛇形等长（零直角回归）**、`POUR-02`、`HS-02`、`HS-08`，顶部实时展示**试修前后评分与 `P0/P1` 变化横幅**，每步 DRC 护卫可保存/回退；支持每卡片**「忽略」工程师豁免白名单**与可执行「AI 修复」脚本，兼容 `V4.1.140+` 混合大小写网络名）；**② 降本**（直连嘉立创系统库实时识别 `Basic` / `Extended` / 未入库，并发预取提速 `3.3–3.9×`，展示**主频/Flash/RAM/供电范围/耐压/精度/温漂差异**并提醒最低电压收窄与耐压降额，支持分类筛选与搜索、合单提示、**一键批量试换安全基础库**、一键导出**可直接上传立创商城的「立创配单 CSV」**与「降本分析 CSV」，零假价格）；**③ 点测**（与成熟开源 iBOM 焊接清单互补，专注 **防冒烟 3 阶段上电点测单** + **实测阻值/电压录入自动判 `过/挂`** + **故障症状反查嫌疑器件**，点击红/黑表笔落点直达画布并避免 GND 铺铜泛白，导出带实测结果的 Markdown）；
-- `v0.17.0 ~ v0.27.0` 已在 **11 块他人公开开源/AI `.eprj3` 工程副本**上完成嘉立创 `V4.1.128` 无头实测（修复 `POURED 10 mil` 比例、`'R'` 板框方向与 `TL072 ≠ LM393` 后：`open-emg` 命中基础库直替与合单提示、`volti` 试修 **`52 → 70 (+18)`**、`c99Leaks=0`、`eth-bridge` 检出真实 `HS-07` 跨分割、9 处真实 `POUR-02` 避障点 100% 吻合），详见 [11 块工程 BOM 降本与几何回归报告](docs/benchmarks/real_bom_costdown_v0.17.0.md)、[v0.15.0 历史试修报告](docs/benchmarks/real_board_repair_v0.15.0.md) 与 [60+ 块盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
+- 打开嘉立创 EDA 专业版 → **高级 → 扩展管理器 → 导入扩展** → 选择 `lceda-bringup-mirror_v0.28.0.eext` 启用；
+- 顶部三大闭环入口：**① 体检 & 试修**（毫秒级对照原生严格 DRC 与照妖镜评分，覆盖 **`PWR-02` 稳压器输出缺滤波电容、`PWR-03` 极性电容反接、`DFM-03` MLCC 距板边易掰裂、`JLC-01/02/03` 嘉立创免费/经济工艺红线（`100×100 mm` 板框 / `0.30/0.45 mm` 过孔 / `5 mil` 线宽）** 及 `LED-01`、`NET-01`、`MCU-02`、`THM-01`、`HS-01~09` 全规则，与 Python CLI/MCP 完全对齐；「试修」支持 **`JLC-02/03` 经济工艺过孔放大与超细线加粗（公开违规板实机原生严格 DRC `13 → 7`）、`THM-01` 散热焊盘打孔阵列、`HS-05` 45° 倒角、`HS-06` 残桩清理、`HS-01` 135° 蛇形等长**、`POUR-02`、`HS-02`、`HS-08`，顶部实时展示**试修前后评分与 `P0/P1` 涨幅横幅**，每步 DRC 护卫可保存/回退；支持每卡片**「忽略」工程师豁免白名单**与可执行「AI 修复」脚本，兼容 `V4.1.140+` 混合大小写网络名）；**② 降本**（直连嘉立创系统库实时识别 `Basic` / `Extended` / 未入库，并发预取提速 `3.3–3.9×`，展示**主频/Flash/RAM/供电范围/耐压/精度/温漂差异**并提醒最低电压收窄与耐压降额，支持分类筛选与搜索、合单提示、**一键批量试换安全基础库**、一键导出**可直接上传立创商城的「立创配单 CSV」**与「降本分析 CSV」，零假价格）；**③ 点测**（与成熟开源 iBOM 焊接清单互补，专注 **防冒烟 3 阶段上电点测单** + **实测阻值/电压录入自动判 `过/挂`** + **故障症状反查嫌疑器件**，点击红/黑表笔落点直达画布并避免 GND 铺铜泛白，并支持**一键导出单文件「离线 2D 交互点测工作台 HTML」**，脱离嘉立创在电脑/平板/手机焊台直接缩放查表笔与反查故障）；
+- `v0.17.0 ~ v0.28.0` 已在 **69 块公开开源/AI `.eprj3`/`.epro2` 工程**上完成盲测与真机验证（`volti` 一键试修 **`52 → 70 (+18)`**、`case2-violations` `JLC-02/03` 试修原生 DRC **`13 → 7`** 且 100% 精确回退、`Bridgeguard` 命中 `TP4056 VBAT` 缺输出滤波电容 `PWR-02`、`C08B` 命中仅超免费券 `5.2 mm` 的 `JLC-01`、`PWR-03`/`DFM-03` 69 板 0 误报），详见 [11 块工程 BOM 降本与几何回归报告](docs/benchmarks/real_bom_costdown_v0.17.0.md)、[v0.15.0 历史试修报告](docs/benchmarks/real_board_repair_v0.15.0.md) 与 [60+ 块盲测报告](docs/benchmarks/real_rev1_blind_test.md)。
 
-### 原生 `.eext` 插件三大闭环实拍（均采自公开开源 `.eprj3` 真机实测）
+### 原生 `.eext` 插件三大闭环与离线 2D 焊台实拍（均采自公开开源 `.eprj3` 真机实测）
 
 | ① 体检 & 协调试修（`Volti` 实机 `52 → 70 (+18)`） | ② BOM 降本 & 立创配单 CSV（`OpenEMG` 实时系统库） | ③ 防冒烟点测 & 故障反查（`aht20-node` `3V3 短路`） |
 | :---: | :---: | :---: |
 | ![Native Ext AutoFix Volti](docs/images/ext_autofix_volti.png) | ![Native Ext BOM OpenEMG](docs/images/ext_bom_openemg.png) | ![Native Ext Bringup AHT20](docs/images/ext_bringup_aht20.png) |
+
+| 插件一键导出的单文件「离线 2D 交互点测工作台 HTML」（仅 ~55 KB · 焊台浏览器脱离嘉立创直接缩放反查） |
+| :---: |
+| ![Offline Interactive HTML Workbench](docs/images/ext_offline_bench_aht20.png) |
 
 [![CI](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml/badge.svg)](https://github.com/Wyy3119/lceda-bringup/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)

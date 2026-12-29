@@ -2,7 +2,7 @@
   'use strict';
 
   const MIL_TO_MM = 0.0254;
-  const VERSION = '0.27.0';
+  const VERSION = '0.28.0';
 
   const RE_GND = /(^|[_+\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\d*($|[_+\-])/i;
   const RE_POWER = /(^|[_+\-])(VBUS|VIN|VSYS|VBAT|VCC|VDD|VDDIO|VDDA|DVDD|AVDD|3V3|3\.3V|V3P3|5V|V5|12V|24V|1V8|2V5|2V8|1V2)\w*$/i;
@@ -1568,6 +1568,194 @@
       }
     }
 
+    // 22. PWR-02: LDO / DC-DC 稳压器受控输出电源轨完全缺失对地滤波电容（P0 致命；输入轨交由 PWR-01 评估避免重复）
+    const pwr02Seen = new Set();
+    for (const c of comps) {
+      if (c.role !== 'regulator') continue;
+      const rNets = Array.from(compNets.get(c.designator) || []).filter(isPowerNet);
+      if (rNets.length < 2) continue;
+      const vMap = rNets.map((n) => ({ n, v: inferNominalV(n) }));
+      const knownVs = vMap.filter((x) => x.v != null).map((x) => x.v);
+      const maxV = knownVs.length ? Math.max(...knownVs) : null;
+      const outRails = maxV != null
+        ? vMap.filter((x) => x.v != null && x.v < maxV - 0.1).map((x) => x.n)
+        : rNets.filter((n) => !/^(?:VBUS|VIN|VBAT|VSYS)(?:[_-]|$)/i.test(n));
+      for (const pn of outRails) {
+        const key = `${c.designator}:${pn}`;
+        if (pwr02Seen.has(key)) continue;
+        const hasFilterCap = capacitors.some((cp) => cp.nets.has(pn) && Array.from(cp.nets).some(isGndNet));
+        if (!hasFilterCap) {
+          pwr02Seen.add(key);
+          pushFinding({
+            ruleId: 'PWR-02',
+            severity: 'P0',
+            category: 'power',
+            title: `稳压器 ${c.designator} 输出轨 ${pn} 缺失对地滤波电容`,
+            target: `${c.designator} (${pn})`,
+            nets: [pn],
+            targetPids: pidsForDes([c.designator]),
+            locationMm: [round2(c.x), round2(c.y)],
+            impact: 'LDO / DC-DC 稳压芯片输出端完全没有对地滤波电容，上电极易自激震荡、输出电压过冲甚至烧毁后级主控。',
+            fix: `在 ${c.designator} 的 ${pn} 输出引脚就近补加对地滤波电容（常规 LDO 建议 10µF + 100nF，具体按器件手册）。`,
+          });
+        }
+      }
+    }
+
+    // 23. PWR-03: 有极性电容（铝电解 / 钽电容）正负极疑似反接（P0 致命，自动排除负压轨）
+    const RE_POL_CAP = /(?:^|[\s_\-/])(CP\d*|CAP-?POL|CAP-?SMD|CAP-?TH|ELEC|ALUM|TANT|SMD-?EC|CASE-?[ABCD]|EIA-?[ABCD]|3216-?18|3528-?21|6032-?28|7343-?31|D\d+(?:\.\d+)?X\d|Ø\d)|电解|钽电容|铝电解|有极性/i;
+    const RE_NEG_RAIL = /(^|[_+-])(VEE|AVSS|DVSS|NEG|VNEG)|^-\d|[_-]-\d/i;
+    const RE_POS_PIN = /^(1|\+|A|POS|P)$/i;
+    const RE_NEG_PIN = /^(2|-|K|C|NEG|N)$/i;
+    for (const c of comps) {
+      if (c.role !== 'capacitor') continue;
+      const meta = `${c.footprint || ''} ${c.name || ''} ${c.mpn || ''} ${c.tags || ''}`;
+      if (!RE_POL_CAP.test(meta)) continue;
+      const cp = padsByDes.get(c.designator) || [];
+      if (cp.length !== 2) continue;
+      const posPad = cp.find((p) => RE_POS_PIN.test(String(p.padNum || '').trim()));
+      const negPad = cp.find((p) => RE_NEG_PIN.test(String(p.padNum || '').trim()));
+      if (posPad && negPad && isGndNet(posPad.net) && isPowerNet(negPad.net) && !RE_NEG_RAIL.test(negPad.net)) {
+        pushFinding({
+          ruleId: 'PWR-03',
+          severity: 'P0',
+          category: 'power',
+          title: `极性电容 ${c.designator} 正负极疑似反接（+接 ${posPad.net}，-接 ${negPad.net}）`,
+          target: `${c.designator} (${posPad.net}/${negPad.net})`,
+          nets: [negPad.net, posPad.net],
+          targetPids: pidsForDes([c.designator]),
+          locationMm: [round2(c.x), round2(c.y)],
+          impact: '铝电解或钽电容正负极反接后上电漏电流剧增，会在数秒内发热鼓包甚至起火炸裂！',
+          fix: `核对 ${c.designator} 极性丝印（+/斜角/黑条），将正极改接 ${negPad.net}、负极改接 ${posPad.net}。`,
+        });
+      }
+    }
+
+    // 24. DFM-03: 脆性 MLCC 贴片电容焊盘距板边过近（V-Cut 掰板/铣边易引发陶瓷内裂短路）
+    if (outlineBbox) {
+      const [ox0, oy0, ox1, oy1] = outlineBbox;
+      const bw = ox1 - ox0, bh = oy1 - oy0;
+      if (bw >= 15 && bh >= 15) {
+        const RE_MLCC_FP = /(?:^|[^0-9])(0402|0603|0805|1206|1210)(?:[^0-9]|$)/;
+        const mlccEdgeHits = [];
+        for (const c of comps) {
+          if (c.role !== 'capacitor') continue;
+          const mFp = String(c.footprint || '').match(RE_MLCC_FP);
+          if (!mFp) continue;
+          const szCode = mFp[1];
+          const thresh = szCode === '0402' ? 0.35 : 0.45;
+          const cp = padsByDes.get(c.designator) || [];
+          let worstClr = Infinity;
+          let worstPad = null;
+          for (const p of cp) {
+            if ((p.hole && p.hole > 0) || p.layer === 12) continue;
+            const hw = (p.w || 0.5) * 0.5, hh = (p.h || 0.5) * 0.5;
+            const clr = Math.min((p.x - hw) - ox0, ox1 - (p.x + hw), (p.y - hh) - oy0, oy1 - (p.y + hh));
+            if (clr >= -0.25 && clr < worstClr) { worstClr = clr; worstPad = p; }
+          }
+          if (worstPad && worstClr < thresh) {
+            mlccEdgeHits.push({ des: c.designator, sz: szCode, clr: round2(Math.max(0, worstClr)), x: round2(c.x), y: round2(c.y), pid: c.id || worstPad.id, net: worstPad.net || '' });
+          }
+        }
+        mlccEdgeHits.sort((a, b) => a.clr - b.clr);
+        if (mlccEdgeHits.length) {
+          const h0 = mlccEdgeHits[0];
+          const names = mlccEdgeHits.slice(0, 4).map((x) => `${x.des}(${x.clr}mm)`).join('、');
+          pushFinding({
+            ruleId: 'DFM-03',
+            severity: 'P1',
+            category: 'dfm',
+            title: `${mlccEdgeHits.length} 颗 MLCC 电容距板边过近（最近 ${h0.des} 仅 ${h0.clr} mm）`,
+            target: names,
+            nets: h0.net ? [h0.net] : [],
+            targetPids: mlccEdgeHits.slice(0, 6).map((x) => x.pid).filter(Boolean),
+            locationMm: [h0.x, h0.y],
+            impact: '贴片陶瓷电容脆性高，离板边过近在 V-Cut 分板或拧壳受力时极易内裂短路（最隐蔽的「刚测好、一掰板就电源短路」元凶）。',
+            fix: `将 ${names} 向板内移入至少 0.6~1.0 mm，或旋转 90° 使电容长边平行于板边减小掰板应力。`,
+          });
+        }
+      }
+
+      // 25. JLC-01: 嘉立创 100×100 mm 免费打样券板框尺寸提醒（Info 不扣工程分）
+      const bwR = round2(bw), bhR = round2(bh);
+      if (bwR > 100.2 || bhR > 100.2) {
+        const overMax = round2(Math.max(bwR - 100, bhR - 100));
+        const nearFree = bwR <= 120 && bhR <= 120;
+        pushFinding({
+          ruleId: 'JLC-01',
+          severity: 'INFO',
+          category: 'dfm',
+          title: nearFree
+            ? `板框 ${bwR}×${bhR} mm 仅超 100×100 mm 免费券上限 ${overMax} mm`
+            : `板框尺寸 ${bwR}×${bhR} mm（超出 100×100 mm 免费券范围）`,
+          target: `${bwR} × ${bhR} mm`,
+          nets: [],
+          targetPids: [],
+          locationMm: null,
+          impact: nearFree
+            ? '仅超出几毫米就会失去嘉立创每月 100×100 mm 免费打样券资格，白白多付打样板费。'
+            : '当前板框大于 100×100 mm，嘉立创下单将按实际面积计费（如结构定死可忽略）。',
+          fix: nearFree
+            ? `如结构允许，将板边略微收紧 ${Math.ceil(overMax)} mm 控制在 100×100 mm 内即可免费打样。`
+            : '确认板框尺寸与外壳安装孔一致即可。',
+        });
+      }
+    }
+
+    // 26 & 27. JLC-02 / JLC-03: 嘉立创经济打样过孔尺寸与最小线宽红线（支持一键「试修」DRC 护卫自动升级！）
+    const hasInnerCopper = traces.some((t) => t.layer >= 15 && t.layer <= 46) || regions.some((r) => r.layer >= 15 && r.layer <= 46);
+    const estLayerCount = Math.max(2, stackupOrder.length >= 4 ? stackupOrder.length : (hasInnerCopper ? 4 : 2));
+    const jlcMinDrill = estLayerCount >= 4 ? 0.19 : 0.29; // 4L: 0.20mm, 2L: 0.30mm (含 0.01mm mil 浮点容差)
+    const jlcMinDia = estLayerCount >= 4 ? 0.34 : 0.44;   // 4L: 0.35mm, 2L: 0.45mm
+    const jlcTargetDrill = estLayerCount >= 4 ? 0.20 : 0.30;
+    const jlcTargetDia = estLayerCount >= 4 ? 0.40 : 0.50;
+    const badJlcVias = vias.filter((v) => (v.hd > 0 && v.hd < jlcMinDrill) || (v.d > 0 && v.d < jlcMinDia));
+    if (badJlcVias.length) {
+      const v0 = badJlcVias[0];
+      const minHd = Math.min(...badJlcVias.map((v) => v.hd || 9));
+      const minD = Math.min(...badJlcVias.map((v) => v.d || 9));
+      pushFinding({
+        ruleId: 'JLC-02',
+        severity: 'P1',
+        category: 'dfm',
+        title: `${badJlcVias.length} 颗过孔低于嘉立创 ${estLayerCount} 层经济工艺门槛（最小 ${minHd.toFixed(2)}/${minD.toFixed(2)} mm）`,
+        target: `${badJlcVias.length} 颗过孔（建议 ≥ ${jlcTargetDrill.toFixed(2)}/${jlcTargetDia.toFixed(2)} mm）`,
+        nets: v0.net ? [v0.net] : [],
+        targetPids: badJlcVias.slice(0, 10).map((v) => v.id).filter(Boolean),
+        locationMm: [round2(v0.x), round2(v0.y)],
+        impact: `嘉立创 ${estLayerCount} 层免费/经济打样要求过孔内径 ≥ ${jlcTargetDrill.toFixed(2)} mm、外径 ≥ ${(estLayerCount >= 4 ? 0.35 : 0.45).toFixed(2)} mm，过小会触发特种工艺加价或良率下降。`,
+        fix: `点顶部「试修」自动放大至 ${jlcTargetDrill.toFixed(2)}/${jlcTargetDia.toFixed(2)} mm（每颗挂原生严格 DRC 护卫），或手动批量调整过孔属性。`,
+      });
+      Object.defineProperty(findings[findings.length - 1], '_undersizedVias', {
+        value: { vias: badJlcVias.slice(0, 60), targetDrillMm: jlcTargetDrill, targetDiaMm: jlcTargetDia, compactDiaMm: estLayerCount >= 4 ? 0.35 : 0.45, layerCount: estLayerCount },
+        enumerable: false,
+      });
+    }
+
+    const jlcMinTrace = estLayerCount >= 4 ? 0.088 : 0.124; // 4L: 3.5mil(0.089mm), 2L: 5mil(0.127mm)
+    const jlcThinLines = traces.filter((t) => !t.isArc && t.w > 0 && t.w < jlcMinTrace);
+    if (jlcThinLines.length) {
+      const t0 = jlcThinLines[0];
+      const minW = Math.min(...jlcThinLines.map((t) => t.w));
+      const specTxt = estLayerCount >= 4 ? '3.5 mil (0.09 mm)' : '5 mil (0.127 mm)';
+      pushFinding({
+        ruleId: 'JLC-03',
+        severity: 'P1',
+        category: 'dfm',
+        title: `${jlcThinLines.length} 段走线细于嘉立创 ${estLayerCount} 层经济线宽（最细 ${minW.toFixed(3)} mm）`,
+        target: `${jlcThinLines.length} 段细线（经济门槛 ${specTxt}）`,
+        nets: t0.net ? [t0.net] : [],
+        targetPids: jlcThinLines.slice(0, 10).map((t) => t.id).filter(Boolean),
+        locationMm: [round2((t0.x1 + t0.x2) / 2), round2((t0.y1 + t0.y2) / 2)],
+        impact: `低于嘉立创 ${estLayerCount} 层经济工艺最小线宽 ${specTxt} 会失去免费/特价资格，且蚀刻断线风险上升。`,
+        fix: `点顶部「试修」在严格 DRC 护卫下自动加粗至 ${estLayerCount >= 4 ? '0.10 mm' : '0.15 mm'}，或在布线规则中调大默认线宽。`,
+      });
+      Object.defineProperty(findings[findings.length - 1], '_jlcThinLines', {
+        value: { segs: jlcThinLines.slice(0, 60), targets: estLayerCount >= 4 ? [0.10] : [0.15, 0.13], layerCount: estLayerCount },
+        enumerable: false,
+      });
+    }
+
     // Sort P0 -> P1 -> INFO
     const rank = { P0: 0, P1: 1, INFO: 2 };
     findings.sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9));
@@ -2547,6 +2735,11 @@
         try { await api.pcb_PrimitiveLine.modify(ml.id, { lineWidth: ml.fromWidthMil }); } catch (_) {}
       }
     }
+    if (group.modifiedVias && group.modifiedVias.length && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.modify) {
+      for (const mv of group.modifiedVias) {
+        try { await api.pcb_PrimitiveVia.modify(mv.id, { holeDiameter: mv.fromHoleMil, diameter: mv.fromDiaMil }); } catch (_) {}
+      }
+    }
     if (group.modifiedPours && group.modifiedPours.length && api.pcb_PrimitivePour && api.pcb_PrimitivePour.modify) {
       for (const mp of group.modifiedPours) {
         try { await api.pcb_PrimitivePour.modify(mp.id, { preserveSilos: mp.fromPreserveSilos }); } catch (_) {}
@@ -2572,6 +2765,7 @@
       movedComponents: [],
       modifiedPours: [],
       modifiedLines: [],
+      modifiedVias: [],
       rebuiltPours: false,
       actions: [],
       skipped: [],
@@ -2783,6 +2977,83 @@
         } else if (thinSegs.length) {
           tx.skipped.push(`HS-08 ${pNet}：${thinSegs.length} 段过细干路加粗至 ≥0.26 mm 均触发间距冲突，已保留原宽`);
         }
+      }
+    }
+
+    // 1.25 JLC-02: 过小过孔按嘉立创经济工艺门槛安全放大（2层 0.30/0.50→0.30/0.45 mm，4层 0.20/0.40→0.20/0.35 mm，每颗 DRC 护卫）
+    const jlc02F = findings.find((f) => f.ruleId === 'JLC-02' && f._undersizedVias && f._undersizedVias.vias.length);
+    if (jlc02F && api.pcb_PrimitiveVia && api.pcb_PrimitiveVia.modify) {
+      const cfg = jlc02F._undersizedVias;
+      let upgradedV = 0, blockedV = 0;
+      const candPairs = [[cfg.targetDrillMm, cfg.targetDiaMm]];
+      if (cfg.compactDiaMm && cfg.compactDiaMm < cfg.targetDiaMm - 0.01) candPairs.push([cfg.targetDrillMm, cfg.compactDiaMm]);
+      for (const v of cfg.vias) {
+        if (!v.id) continue;
+        const origHoleMil = (v.hd || 0.2) / MIL_TO_MM;
+        const origDiaMil = (v.d || 0.35) / MIL_TO_MM;
+        let ok = false;
+        for (const [tDrill, tDia] of candPairs) {
+          const nextHoleMil = Math.max(origHoleMil, tDrill / MIL_TO_MM);
+          const nextDiaMil = Math.max(origDiaMil, tDia / MIL_TO_MM);
+          try {
+            await api.pcb_PrimitiveVia.modify(v.id, { holeDiameter: nextHoleMil, diameter: nextDiaMil });
+            const chk = await checkDrcCount(api);
+            if (chk && currDrcCount != null && chk.count > currDrcCount) {
+              await api.pcb_PrimitiveVia.modify(v.id, { holeDiameter: origHoleMil, diameter: origDiaMil });
+              continue;
+            }
+            if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+            tx.modifiedVias.push({ id: v.id, net: v.net || '', fromHoleMil: origHoleMil, fromDiaMil: origDiaMil, toDrillMm: tDrill, toDiaMm: tDia });
+            upgradedV++;
+            ok = true;
+            break;
+          } catch (_) {
+            try { await api.pcb_PrimitiveVia.modify(v.id, { holeDiameter: origHoleMil, diameter: origDiaMil }); } catch (_) {}
+          }
+        }
+        if (!ok) blockedV++;
+      }
+      if (upgradedV > 0) {
+        tx.actions.push(`[策略: 经济过孔] 已将 ${upgradedV}/${cfg.vias.length} 颗过小过孔安全放大至嘉立创 ${cfg.layerCount} 层经济门槛（≥${cfg.targetDrillMm.toFixed(2)}/${cfg.compactDiaMm.toFixed(2)} mm${blockedV ? `，${blockedV} 颗受周边间距限制保留` : ''}）`);
+      } else if (cfg.vias.length) {
+        tx.skipped.push(`JLC-02：${cfg.vias.length} 颗过小过孔放大均触发间距冲突，已保留原尺寸`);
+      }
+    }
+
+    // 1.26 JLC-03: 低于嘉立创经济工艺最小线宽的走线逐段安全加粗（跳过已被 HS-08 处理过的线段，每段 DRC 护卫）
+    const jlc03F = findings.find((f) => f.ruleId === 'JLC-03' && f._jlcThinLines && f._jlcThinLines.segs.length);
+    if (jlc03F && api.pcb_PrimitiveLine && api.pcb_PrimitiveLine.modify) {
+      const cfg = jlc03F._jlcThinLines;
+      const doneLineIds = new Set(tx.modifiedLines.map((m) => m.id));
+      const todo = cfg.segs.filter((s) => s.id && !doneLineIds.has(s.id));
+      let widenedJ = 0, blockedJ = 0;
+      for (const seg of todo) {
+        const origWMil = seg.w / MIL_TO_MM;
+        let ok = false;
+        for (const tMm of cfg.targets) {
+          if (tMm <= seg.w + 0.005) continue;
+          try {
+            await api.pcb_PrimitiveLine.modify(seg.id, { lineWidth: tMm / MIL_TO_MM });
+            const chk = await checkDrcCount(api);
+            if (chk && currDrcCount != null && chk.count > currDrcCount) {
+              await api.pcb_PrimitiveLine.modify(seg.id, { lineWidth: origWMil });
+              continue;
+            }
+            if (chk) { currDrcCount = chk.count; currDrcSummaries = chk.summaries; }
+            tx.modifiedLines.push({ id: seg.id, net: seg.net || '', fromWidthMil: origWMil, toWidthMm: tMm });
+            widenedJ++;
+            ok = true;
+            break;
+          } catch (_) {
+            try { await api.pcb_PrimitiveLine.modify(seg.id, { lineWidth: origWMil }); } catch (_) {}
+          }
+        }
+        if (!ok) blockedJ++;
+      }
+      if (widenedJ > 0) {
+        tx.actions.push(`[策略: 经济线宽] 已将 ${widenedJ}/${todo.length} 段超细走线安全加粗至嘉立创 ${cfg.layerCount} 层经济门槛（≥${cfg.targets[cfg.targets.length - 1].toFixed(2)} mm${blockedJ ? `，${blockedJ} 段受间距限制保留` : ''}）`);
+      } else if (todo.length) {
+        tx.skipped.push(`JLC-03：${todo.length} 段超细走线加粗均触发间距冲突，已保留原宽`);
       }
     }
 
@@ -3194,7 +3465,7 @@
 
     // 4. 最终复核一次 DRC：若重建覆铜后暴露出新 DRC 违规，自动整体回退并重建覆铜（防止出现 drc: [0, 1] 隐性恶化！）
     const finalChk = await checkDrcCount(api);
-    if (finalChk && startDrcCount != null && finalChk.count > startDrcCount && (tx.createdViaIds.length || tx.createdLineIds.length || tx.deletedLines.length || tx.movedComponents.length || tx.modifiedLines.length || tx.modifiedPours.length)) {
+    if (finalChk && startDrcCount != null && finalChk.count > startDrcCount && (tx.createdViaIds.length || tx.createdLineIds.length || tx.deletedLines.length || tx.movedComponents.length || tx.modifiedLines.length || tx.modifiedVias.length || tx.modifiedPours.length)) {
       await rollbackGroup(api, tx);
       if (tx.rebuiltPours && api.pcb_PrimitivePour && api.pcb_PrimitivePour.rebuildAllCopperRegions) {
         try { await api.pcb_PrimitivePour.rebuildAllCopperRegions(); } catch (_) {}
@@ -3202,7 +3473,7 @@
       const afterRb = await checkDrcCount(api);
       tx.skipped.push(`重建覆铜后原生 DRC 由 ${startDrcCount} 增至 ${finalChk.count}，已安全整体回退`);
       tx.actions = [];
-      tx.createdViaIds = []; tx.createdLineIds = []; tx.deletedLines = []; tx.movedComponents = []; tx.modifiedLines = []; tx.modifiedPours = []; tx.rebuiltPours = false;
+      tx.createdViaIds = []; tx.createdLineIds = []; tx.deletedLines = []; tx.movedComponents = []; tx.modifiedLines = []; tx.modifiedVias = []; tx.modifiedPours = []; tx.rebuiltPours = false;
       tx.drcAfter = afterRb ? afterRb.count : startDrcCount;
       tx.drcAfterSummaries = afterRb ? afterRb.summaries : currDrcSummaries;
     } else if (finalChk) {
@@ -3214,7 +3485,7 @@
     }
 
     // 5. 高亮并缩放定位刚才修改过的图元，方便人工审核
-    const reviewPids = tx.movedComponents.map((m) => m.id).concat(tx.createdViaIds, tx.createdLineIds);
+    const reviewPids = tx.movedComponents.map((m) => m.id).concat(tx.createdViaIds, tx.createdLineIds, tx.modifiedVias.map((v) => v.id));
     if (reviewPids.length && api.pcb_SelectControl && api.pcb_SelectControl.doSelectPrimitives) {
       try {
         await api.pcb_SelectControl.doSelectPrimitives(reviewPids);
@@ -3306,6 +3577,14 @@
         } else if (board && f.ruleId === 'HS-06' && f._stubLine && f._stubLine.id) {
           const st = f._stubLine;
           execSteps.push(`// HS-06 ${f.target}: 删除孤立残桩 '${st.id}'\nawait withDrcGuard('HS-06 ${f.target}', () => eda.pcb_PrimitiveLine.delete(['${st.id}']), () => eda.pcb_PrimitiveLine.create(${JSON.stringify(st.net)}, ${st.layer}, ${(st.x1 / MIL_TO_MM).toFixed(2)}, ${(st.y1 / MIL_TO_MM).toFixed(2)}, ${(st.x2 / MIL_TO_MM).toFixed(2)}, ${(st.y2 / MIL_TO_MM).toFixed(2)}, ${((st.w || 0.2) / MIL_TO_MM).toFixed(2)}));`);
+        } else if (board && f.ruleId === 'JLC-02' && f._undersizedVias && f._undersizedVias.vias.length) {
+          const cfg = f._undersizedVias;
+          const ids = cfg.vias.slice(0, 8).map((v) => `'${v.id}'`).join(', ');
+          execSteps.push(`// JLC-02: 放大 ${cfg.vias.length} 颗过小过孔至 ${cfg.targetDrillMm}/${cfg.targetDiaMm} mm（示例前 ${Math.min(8, cfg.vias.length)} 颗）\nfor (const id of [${ids}]) { const ov = await eda.pcb_PrimitiveVia.get(id); if (!ov) continue; const oh = ov.getState_HoleDiameter(), od = ov.getState_Diameter(); await withDrcGuard('JLC-02 ' + id, () => eda.pcb_PrimitiveVia.modify(id, { holeDiameter: ${(cfg.targetDrillMm / MIL_TO_MM).toFixed(2)}, diameter: ${(cfg.targetDiaMm / MIL_TO_MM).toFixed(2)} }), () => eda.pcb_PrimitiveVia.modify(id, { holeDiameter: oh, diameter: od })); }`);
+        } else if (board && f.ruleId === 'JLC-03' && f._jlcThinLines && f._jlcThinLines.segs.length) {
+          const cfg = f._jlcThinLines;
+          const ids = cfg.segs.slice(0, 8).map((s) => `'${s.id}'`).join(', ');
+          execSteps.push(`// JLC-03: 加粗 ${cfg.segs.length} 段超细走线至 ${cfg.targets[0]} mm（示例前 ${Math.min(8, cfg.segs.length)} 段）\nfor (const id of [${ids}]) { const ol = await eda.pcb_PrimitiveLine.get(id); if (!ol) continue; const ow = ol.getState_LineWidth(); await withDrcGuard('JLC-03 ' + id, () => eda.pcb_PrimitiveLine.modify(id, { lineWidth: ${(cfg.targets[0] / MIL_TO_MM).toFixed(2)} }), () => eda.pcb_PrimitiveLine.modify(id, { lineWidth: ow })); }`);
         } else if (board && f.ruleId === 'XTAL-01' && f.destMm) {
           const spots = findSafeSpotsNear(f.destMm[0], f.destMm[1], [2.2, 3.0, 3.8, 4.6], board, 1.5, null, 3);
           execSteps.push(`// XTAL-01 ${f.target}: 建议把晶振及负载电容移至 ${f.destLabel || 'MCU'} (${f.destMm[0]}, ${f.destMm[1]}) mm 旁 ${spots.length ? spots.map((s) => `(${s[0]},${s[1]})`).join(' / ') + ' mm 附近' : '空位'}（人工复核时钟包地与负载电容对称）`);
@@ -4614,6 +4893,351 @@
     return lines.join('\n');
   }
 
+  function renderBringupHtml(board, plan, auditResult, probeRecords) {
+    const safeJson = (obj) => JSON.stringify(obj).replace(/<\//g, '<\\/').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+    const escH = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const pads = (board && board.pads) || [];
+    const comps = (board && board.components) || [];
+    const traces = (board && board.traces) || [];
+    const vias = (board && board.vias) || [];
+    let bbox = board && board.outlineBbox ? board.outlineBbox.slice() : null;
+    if (!bbox) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const p of pads) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+      for (const t of traces) { x0 = Math.min(x0, t.x1, t.x2); y0 = Math.min(y0, t.y1, t.y2); x1 = Math.max(x1, t.x1, t.x2); y1 = Math.max(y1, t.y1, t.y2); }
+      bbox = Number.isFinite(x0) ? [round2(x0 - 2), round2(y0 - 2), round2(x1 + 2), round2(y1 + 2)] : [0, 0, 80, 50];
+    }
+    const payload = {
+      version: VERSION,
+      boardName: (plan && plan.boardName) || (board && board.name) || 'PCB',
+      bbox,
+      comps: comps.slice(0, 600).map((c) => ({ d: c.designator || '', n: c.mpn || c.name || '', r: c.role || inferRole(c), x: round2(c.x), y: round2(c.y), l: c.layer || 1 })),
+      pads: pads.slice(0, 2500).map((p) => ({ d: p.designator || p.des || '', n: p.padNum || '', net: p.net || '', x: round2(p.x), y: round2(p.y), w: round2(p.w || 0.7), h: round2(p.h || 0.7), l: p.layer || 1, ho: round2(p.hole || 0) })),
+      traces: traces.slice(0, 4000).map((t) => ({ net: t.net || '', l: t.layer || 1, x1: round2(t.x1), y1: round2(t.y1), x2: round2(t.x2), y2: round2(t.y2), w: round2(t.w || 0.2) })),
+      vias: vias.slice(0, 1500).map((v) => ({ net: v.net || '', x: round2(v.x), y: round2(v.y), d: round2(v.d || 0.55), hd: round2(v.hd || 0.3) })),
+      plan: plan || buildBringupPlan(board || {}, auditResult),
+      score: auditResult ? auditResult.score : null,
+      initialRecords: (probeRecords && typeof probeRecords === 'object') ? probeRecords : {},
+    };
+    const title = `${payload.boardName} · 离线 2D 上电点测与排障工作台`;
+    return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escH(title)}</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background:#0B1120;color:#E2E8F0;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+  .bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;background:#0F172A;border-bottom:1px solid #1E293B;flex-wrap:wrap}
+  .bar h1{margin:0;font-size:15px;color:#F8FAFC;display:flex;align-items:center;gap:8px}
+  .pill{font-size:11px;padding:3px 9px;border-radius:99px;border:1px solid #334155;background:#1E293B;color:#CBD5E1;cursor:pointer;font-weight:600}
+  .pill.on{background:#2563EB;border-color:#2563EB;color:#fff}
+  .main{flex:1;display:grid;grid-template-columns:1.35fr 1fr;min-height:0}
+  @media(max-width:900px){body{height:auto;overflow:auto}.main{grid-template-columns:1fr}.canvas-wrap{height:52vh}}
+  .canvas-wrap{position:relative;background:#070B14;overflow:hidden;border-right:1px solid #1E293B;user-select:none}
+  svg{width:100%;height:100%;cursor:grab;display:block}
+  svg:active{cursor:grabbing}
+  .hud{position:absolute;left:12px;bottom:12px;background:rgba(15,23,42,.92);border:1px solid #334155;border-radius:10px;padding:6px 10px;font-size:11px;color:#CBD5E1;pointer-events:none}
+  .side{display:flex;flex-direction:column;min-height:0;background:#F8FAFC;color:#0F172A}
+  .side-top{padding:10px 12px;background:#fff;border-bottom:1px solid #E2E8F0}
+  .side-scroll{flex:1;overflow:auto;padding:10px 12px 24px}
+  .card{background:#fff;border:1px solid #E2E8F0;border-left:4px solid #2563EB;border-radius:10px;padding:9px 11px;margin-bottom:8px;font-size:12px}
+  .card.PASS{border-left-color:#059669;background:#F0FDF4}
+  .card.FAIL{border-left-color:#DC2626;background:#FEF2F2}
+  .row{margin-top:4px;color:#334155}
+  .btn{border:1px solid #CBD5E1;background:#fff;color:#0F172A;border-radius:7px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer}
+  .btn.pri{background:#2563EB;border-color:#2563EB;color:#fff}
+  .btn.ok{background:#059669;border-color:#059669;color:#fff}
+  .btn.bad{background:#DC2626;border-color:#DC2626;color:#fff}
+  input[type=text]{border:1px solid #CBD5E1;border-radius:7px;padding:5px 8px;font-size:12px}
+  .sec-hd{font-size:12px;font-weight:800;color:#0F172A;margin:10px 0 6px}
+  .chip{display:inline-block;padding:3px 9px;border-radius:99px;font-size:11px;border:1px solid #CBD5E1;background:#F8FAFC;cursor:pointer;margin:0 4px 4px 0;font-weight:600}
+  .chip:hover{background:#EFF6FF;border-color:#2563EB;color:#2563EB}
+  .trace-box{background:#EFF6FF;border:1px solid #93C5FD;border-radius:10px;padding:9px 11px;margin-bottom:10px;font-size:12px}
+  .susp{background:#fff;border:1px solid #BFDBFE;border-radius:8px;padding:6px 9px;margin-top:6px;cursor:pointer}
+  .susp:hover{border-color:#2563EB;background:#F8FAFC}
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>⚡ ${escH(payload.boardName)} · 离线点测与排障工作台 <span style="font-size:11px;font-weight:500;color:#94A3B8">LCEDA-Bringup v${escH(VERSION)}（零网络 · 焊台直接用）</span></h1>
+  <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <button class="pill on" id="tTop">顶层 L1</button>
+    <button class="pill on" id="tBot">底层 L2</button>
+    <button class="pill on" id="tSilk">丝印</button>
+    <button class="pill" id="bFit">适应全板</button>
+    <button class="pill" id="bClear">清高亮</button>
+    <button class="pill on" id="bExpMd" style="background:#059669;border-color:#059669">导出实测单 .md</button>
+  </div>
+</div>
+<div class="main">
+  <div class="canvas-wrap">
+    <svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="hud" id="hud">滚轮缩放 · 拖动平移 · 点击右侧测点或嫌疑器件即刻高亮红/黑表笔落点</div>
+  </div>
+  <div class="side">
+    <div class="side-top">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;margin-bottom:6px">
+        <span id="progTxt">进度计算中…</span>
+        <button class="btn" id="bReset">清空记录</button>
+      </div>
+      <div style="height:6px;background:#E2E8F0;border-radius:99px;overflow:hidden;margin-bottom:8px"><div id="progBar" style="height:100%;width:0%;background:#059669;transition:.2s"></div></div>
+      <div style="display:flex;gap:6px;margin-bottom:6px">
+        <input id="qIn" type="text" placeholder="故障反查：3V3 短路 / 5V 没电 / USB 不识别 / 位号" style="flex:1" />
+        <button class="btn pri" id="bTrace">反查</button>
+      </div>
+      <div id="chips"></div>
+    </div>
+    <div class="side-scroll" id="sideBody"></div>
+  </div>
+</div>
+<script>
+(function(){
+  const DATA = ${safeJson(payload)};
+  const STORE_KEY = 'lceda_bringup_offline_' + (DATA.boardName || 'pcb');
+  const RE_GND = /(^|[_+\\-])(GND|PGND|AGND|DGND|VSS|GNDA|GNDD|COM)\\d*($|[_+\\-])/i;
+  let recs = Object.assign({}, DATA.initialRecords || {});
+  try { const sv = localStorage.getItem(STORE_KEY); if (sv) recs = Object.assign(recs, JSON.parse(sv)); } catch(_) {}
+  function saveRecs(){ try { localStorage.setItem(STORE_KEY, JSON.stringify(recs)); } catch(_) {} }
+  function getRec(id){ const v = recs[id]; if (!v) return {st:'',val:'',note:''}; return typeof v==='string'?{st:v,val:'',note:''}:{st:v.st||'',val:v.val||'',note:v.note||''}; }
+  function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+  const [bx0, by0, bx1, by1] = DATA.bbox;
+  const bw = Math.max(10, bx1 - bx0), bh = Math.max(10, by1 - by0);
+  const padM = Math.max(bw, bh) * 0.08;
+  let vb = { x: bx0 - padM, y: -by1 - padM, w: bw + padM * 2, h: bh + padM * 2 };
+  const initVb = Object.assign({}, vb);
+  let showTop = true, showBot = true, showSilk = true;
+  let hlNet = '', redPin = null, blkPin = null, suspPins = [];
+
+  const svg = document.getElementById('svg');
+  const hud = document.getElementById('hud');
+  function applyVb(){ svg.setAttribute('viewBox', vb.x.toFixed(2)+' '+vb.y.toFixed(2)+' '+vb.w.toFixed(2)+' '+vb.h.toFixed(2)); }
+  function focusPoint(x, y, span){
+    const s = span || Math.max(14, Math.min(bw, bh) * 0.35);
+    vb = { x: x - s * 0.65, y: -y - s * 0.5, w: s * 1.3, h: s };
+    applyVb();
+  }
+  function drawBoard(){
+    const parts = [];
+    parts.push('<rect x="'+bx0+'" y="'+(-by1)+'" width="'+bw+'" height="'+bh+'" fill="#0F1A2E" stroke="#F59E0B" stroke-width="'+(Math.max(bw,bh)*0.004).toFixed(3)+'" rx="0.6"/>');
+    for (const t of DATA.traces) {
+      if (t.l === 1 && !showTop) continue;
+      if (t.l === 2 && !showBot) continue;
+      const isHl = hlNet && t.net === hlNet;
+      const col = isHl ? '#FACC15' : (t.l === 1 ? '#E11D48' : (t.l === 2 ? '#2563EB' : '#059669'));
+      const op = hlNet ? (isHl ? '1' : '0.2') : '0.82';
+      parts.push('<line x1="'+t.x1+'" y1="'+(-t.y1)+'" x2="'+t.x2+'" y2="'+(-t.y2)+'" stroke="'+col+'" stroke-width="'+(isHl ? Math.max(t.w*1.6, 0.35) : Math.max(t.w, 0.14))+'" stroke-linecap="round" opacity="'+op+'"/>');
+    }
+    for (const v of DATA.vias) {
+      const isHl = hlNet && v.net === hlNet;
+      parts.push('<circle cx="'+v.x+'" cy="'+(-v.y)+'" r="'+(v.d/2)+'" fill="'+(isHl?'#FACC15':'#94A3B8')+'" opacity="'+(hlNet&&!isHl?'0.25':'0.9')+'"/>');
+      parts.push('<circle cx="'+v.x+'" cy="'+(-v.y)+'" r="'+(v.hd/2)+'" fill="#070B14"/>');
+    }
+    for (const p of DATA.pads) {
+      if (p.l === 1 && !showTop) continue;
+      if (p.l === 2 && !showBot) continue;
+      const isHl = hlNet && p.net === hlNet;
+      const col = isHl ? '#FACC15' : (p.l === 12 ? '#F59E0B' : (p.l === 1 ? '#FB7185' : '#60A5FA'));
+      const op = hlNet ? (isHl ? '1' : '0.22') : '0.92';
+      parts.push('<rect x="'+(p.x-p.w/2).toFixed(2)+'" y="'+(-p.y-p.h/2).toFixed(2)+'" width="'+p.w+'" height="'+p.h+'" rx="0.12" fill="'+col+'" opacity="'+op+'"/>');
+      if (p.ho > 0) parts.push('<circle cx="'+p.x+'" cy="'+(-p.y)+'" r="'+(p.ho/2)+'" fill="#070B14"/>');
+    }
+    if (showSilk) {
+      const fs = Math.max(0.7, Math.min(1.8, Math.max(bw, bh) * 0.017));
+      for (const c of DATA.comps) {
+        if (!c.d) continue;
+        parts.push('<text x="'+c.x+'" y="'+(-c.y)+'" fill="#E2E8F0" font-size="'+fs.toFixed(2)+'" text-anchor="middle" dominant-baseline="central" opacity="'+(hlNet?'0.55':'0.88')+'" font-family="Consolas,monospace">'+esc(c.d)+'</text>');
+      }
+    }
+    const rPin = Math.max(0.9, Math.max(bw, bh) * 0.018);
+    if (blkPin) {
+      parts.push('<circle cx="'+blkPin.x+'" cy="'+(-blkPin.y)+'" r="'+(rPin*1.2)+'" fill="none" stroke="#94A3B8" stroke-width="'+(rPin*0.32)+'"/>');
+      parts.push('<text x="'+blkPin.x+'" y="'+(-blkPin.y-rPin*1.5)+'" fill="#E2E8F0" font-size="'+(rPin*1.25)+'" font-weight="700" text-anchor="middle">⚫黑笔 '+esc(blkPin.designator||'')+'</text>');
+    }
+    if (redPin) {
+      parts.push('<circle cx="'+redPin.x+'" cy="'+(-redPin.y)+'" r="'+(rPin*1.45)+'" fill="none" stroke="#EF4444" stroke-width="'+(rPin*0.38)+'"/>');
+      parts.push('<circle cx="'+redPin.x+'" cy="'+(-redPin.y)+'" r="'+(rPin*0.42)+'" fill="#EF4444"/>');
+      parts.push('<text x="'+redPin.x+'" y="'+(-redPin.y-rPin*1.8)+'" fill="#FCA5A5" font-size="'+(rPin*1.35)+'" font-weight="800" text-anchor="middle">🔴红笔 '+esc(redPin.designator||'')+'.'+esc(redPin.padNum||'')+'</text>');
+    }
+    suspPins.forEach((s, i) => {
+      parts.push('<circle cx="'+s.x+'" cy="'+(-s.y)+'" r="'+(rPin*1.15)+'" fill="#EF4444" stroke="#fff" stroke-width="'+(rPin*0.2)+'"/>');
+      parts.push('<text x="'+s.x+'" y="'+(-s.y)+'" fill="#fff" font-size="'+(rPin*1.05)+'" font-weight="800" text-anchor="middle" dominant-baseline="central">'+(i+1)+'</text>');
+    });
+    svg.innerHTML = parts.join('');
+    applyVb();
+  }
+
+  let drag = null;
+  svg.addEventListener('mousedown', (e) => { drag = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y }; });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const rect = svg.getBoundingClientRect();
+    vb.x = drag.vx - (e.clientX - drag.x) * (vb.w / rect.width);
+    vb.y = drag.vy - (e.clientY - drag.y) * (vb.h / rect.height);
+    applyVb();
+  });
+  window.addEventListener('mouseup', () => { drag = null; });
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const f = e.deltaY > 0 ? 1.18 : 0.85;
+    const rect = svg.getBoundingClientRect();
+    const mx = vb.x + ((e.clientX - rect.left) / rect.width) * vb.w;
+    const my = vb.y + ((e.clientY - rect.top) / rect.height) * vb.h;
+    vb.w *= f; vb.h *= f; vb.x = mx - ((e.clientX - rect.left) / rect.width) * vb.w; vb.y = my - ((e.clientY - rect.top) / rect.height) * vb.h;
+    applyVb();
+  }, { passive: false });
+
+  function evalVal(step, raw){
+    const s = String(raw||'').trim(); if (!s) return null;
+    if (step.stepId.startsWith('S0')) {
+      if (/(不响|无短路|开路|ol|open|inf)/i.test(s)) return { st:'PASS', note:'无短路' };
+      if (/(短路|长鸣|蜂鸣|short|beep)/i.test(s)) return { st:'FAIL', note:'疑似短路' };
+      const m = s.match(/^(\\d+(?:\\.\\d+)?)\\s*(k|K|m|M|Ω|ohm|R)?$/);
+      if (!m) return null;
+      let v = parseFloat(m[1]); if (m[2]==='k'||m[2]==='K') v*=1e3; else if (m[2]==='M'||m[2]==='m') v*=1e6;
+      return v < 50 ? { st:'FAIL', note:v+'Ω < 50Ω 短路' } : { st:'PASS', note:'≥50Ω 正常' };
+    }
+    if (step.stepId.startsWith('S1') && step.nominalV) {
+      const m = s.toLowerCase().match(/^(-?\\d+(?:\\.\\d+)?)\\s*(mv|v)?$/); if (!m) return null;
+      let v = parseFloat(m[1]); if (m[2]==='mv') v/=1000;
+      const ok = v >= step.nominalV*0.95 && v <= step.nominalV*1.05;
+      return { st: ok?'PASS':'FAIL', note: ok ? v.toFixed(2)+'V 正常' : v.toFixed(2)+'V 偏离 '+step.nominalV+'V' };
+    }
+    return null;
+  }
+
+  let curTrace = null;
+  function runOfflineTrace(q){
+    q = String(q||'').trim();
+    if (!q) { curTrace = null; suspPins = []; renderSide(); drawBoard(); return; }
+    const up = q.toUpperCase();
+    const cNets = new Map();
+    for (const p of DATA.pads) { if (!p.d || !p.net) continue; if (!cNets.has(p.d)) cNets.set(p.d, new Set()); cNets.get(p.d).add(p.net); }
+    const allNets = Array.from(new Set(DATA.pads.map((p) => p.net).filter(Boolean)));
+    let hits = [];
+    if (/3V3|3\\.3/.test(up)) hits = allNets.filter((n) => /3V3|3\\.3|V3P3/i.test(n));
+    else if (/5V|VBUS/.test(up)) hits = allNets.filter((n) => /5V|VBUS|V5/i.test(n));
+    else if (/USB/.test(up)) hits = allNets.filter((n) => /USB|CC[12]|D[+-]|DP|DM|VBUS/i.test(n));
+    else if (/I2C|IIC/.test(up)) hits = allNets.filter((n) => /I2C|IIC|SDA|SCL/i.test(n));
+    else if (/晶振|XTAL|OSC/.test(up)) hits = allNets.filter((n) => /XTAL|OSC|HSE|LSE/i.test(n));
+    else hits = allNets.filter((n) => n.toUpperCase().includes(up));
+    const exactComp = DATA.comps.find((c) => c.d.toUpperCase() === up);
+    if (!hits.length && exactComp) hits = Array.from(cNets.get(exactComp.d) || []).filter((n) => !RE_GND.test(n));
+    const hSet = new Set(hits);
+    const rankW = { capacitor: 100, protection: 95, regulator: 85, ic: 70, resistor: 55, connector: 45 };
+    const susps = DATA.comps.filter((c) => {
+      const ns = cNets.get(c.d); return ns && Array.from(ns).some((n) => hSet.has(n));
+    }).map((c) => {
+      const ns = Array.from(cNets.get(c.d) || []);
+      const bridgesGnd = ns.some((n) => RE_GND.test(n));
+      return Object.assign({}, c, { score: (rankW[c.r] || 30) + (bridgesGnd ? 35 : 0), bridgesGnd });
+    }).sort((a, b) => b.score - a.score).slice(0, 8);
+    curTrace = { q, nets: hits.slice(0, 6), susps };
+    hlNet = hits[0] || '';
+    suspPins = susps.slice(0, 5);
+    redPin = null; blkPin = DATA.plan.powerTree.gndProbe || null;
+    if (susps[0]) focusPoint(susps[0].x, susps[0].y);
+    hud.textContent = '反查「'+q+'」· 命中网络：'+(hits.slice(0,4).join(' / ') || '无')+' · 红标 #1..#'+suspPins.length;
+    drawBoard(); renderSide();
+  }
+
+  function renderSide(){
+    const p = DATA.plan;
+    const all = [...(p.stage0||[]), ...(p.stage1||[]), ...(p.stage2||[])];
+    const pass = all.filter((s) => getRec(s.stepId).st === 'PASS').length;
+    const fail = all.filter((s) => getRec(s.stepId).st === 'FAIL').length;
+    document.getElementById('progTxt').textContent = '已测 '+(pass+fail)+'/'+all.length+'（过 '+pass+' · 挂 '+fail+'）';
+    const bar = document.getElementById('progBar');
+    bar.style.width = (all.length ? Math.round((pass+fail)/all.length*100) : 0) + '%';
+    bar.style.background = fail ? '#DC2626' : '#059669';
+
+    let html = '';
+    if (curTrace) {
+      html += '<div class="trace-box"><div style="font-weight:800;color:#1E3A8A">🧭 故障反查：'+esc(curTrace.q)+'</div><div class="row">涉及网络：<b>'+esc(curTrace.nets.join('、')||'未命中')+'</b></div>' +
+        curTrace.susps.map((s, i) => '<div class="susp" data-si="'+i+'"><b>#'+(i+1)+' '+esc(s.d)+'</b> '+esc(s.n)+' ('+s.x+', '+s.y+' mm)'+(s.bridgesGnd?' · 跨接电源与地':'')+'</div>').join('') +
+        '</div>';
+    }
+    if (p.powerTree && p.powerTree.powerLinks && p.powerTree.powerLinks.length) {
+      html += '<div class="card" style="border-left-color:#0F172A"><b>🔌 电源树</b><div class="row">'+p.powerTree.powerLinks.map((lk) => '<code>'+esc(lk.fromNet)+'</code> → <b>'+esc(lk.designator)+'</b> → <code>'+esc(lk.toNet)+'</code>').join(' · ')+'</div></div>';
+    }
+    const renderStage = (title, list, phFn) => {
+      if (!list || !list.length) return '';
+      return '<div class="sec-hd">'+title+'</div>' + list.map((s) => {
+        const r = getRec(s.stepId);
+        return '<div class="card '+r.st+'">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><b>'+esc(s.stepId)+' · '+esc(s.net || s.topic)+'</b>' +
+          '<span style="display:flex;gap:4px"><button class="btn mk '+(r.st==='PASS'?'ok':'')+'" data-id="'+esc(s.stepId)+'" data-st="PASS">过</button><button class="btn mk '+(r.st==='FAIL'?'bad':'')+'" data-id="'+esc(s.stepId)+'" data-st="FAIL">挂</button></span></div>' +
+          '<div class="row">'+esc(s.action)+(s.expected?'（预期 '+esc(s.expected)+'）':'')+'</div>' +
+          '<div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap">' +
+          '<input class="valIn" data-id="'+esc(s.stepId)+'" type="text" value="'+esc(r.val)+'" placeholder="'+esc(phFn(s))+'" style="width:120px" />' +
+          (r.note?'<span style="font-size:11px;font-weight:700;color:'+(r.st==='FAIL'?'#DC2626':'#059669')+'">'+esc(r.note)+'</span>':'') +
+          (s.probe?'<button class="btn locB" data-id="'+esc(s.stepId)+'">📍定位红黑表笔</button>':'') +
+          '</div></div>';
+      }).join('');
+    };
+    html += renderStage('Stage 0 · 断电测对地短路', p.stage0, () => '实测如 450Ω / OL');
+    html += renderStage('Stage 1 · 限流上电测电压', p.stage1, (s) => s.nominalV ? '如 '+s.nominalV.toFixed(2)+'V' : '实测电压');
+    html += renderStage('Stage 2 · 时钟与通信核验', p.stage2, () => '实测备注');
+    document.getElementById('sideBody').innerHTML = html;
+
+    document.querySelectorAll('.mk').forEach((b) => b.onclick = () => {
+      const id = b.dataset.id, st = b.dataset.st, prev = getRec(id);
+      recs[id] = { st: prev.st === st ? '' : st, val: prev.val, note: '' };
+      saveRecs(); renderSide();
+      if (recs[id].st === 'FAIL') { const sObj = all.find((x) => x.stepId === id); if (sObj && sObj.net) runOfflineTrace(sObj.net + (id.startsWith('S0')?' 短路':' 没电')); }
+    });
+    document.querySelectorAll('.valIn').forEach((inp) => {
+      const commit = () => {
+        const id = inp.dataset.id, sObj = all.find((x) => x.stepId === id), prev = getRec(id), j = evalVal(sObj, inp.value);
+        recs[id] = j ? { st: j.st, val: inp.value.trim(), note: j.note } : { st: prev.st, val: inp.value.trim(), note: '' };
+        saveRecs(); renderSide();
+      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') commit(); };
+      inp.onblur = commit;
+    });
+    document.querySelectorAll('.locB').forEach((b) => b.onclick = () => {
+      const s = all.find((x) => x.stepId === b.dataset.id); if (!s || !s.probe) return;
+      hlNet = s.net || ''; redPin = s.probe; blkPin = s.gndProbe || p.powerTree.gndProbe || null; suspPins = [];
+      focusPoint(s.probe.x, s.probe.y);
+      hud.textContent = s.stepId + ' · 🔴红笔 ' + s.probe.label + (blkPin ? ' ｜ ⚫黑笔 ' + blkPin.label : '');
+      drawBoard();
+    });
+    document.querySelectorAll('.susp').forEach((el) => el.onclick = () => {
+      const s = curTrace && curTrace.susps[Number(el.dataset.si)]; if (!s) return;
+      focusPoint(s.x, s.y, Math.max(10, Math.min(bw, bh) * 0.25));
+      drawBoard();
+    });
+  }
+
+  document.getElementById('chips').innerHTML = ['3V3 短路','5V 没电','USB 不识别','I2C 无响应','晶振不起振'].map((c) => '<span class="chip" data-q="'+c+'">'+c+'</span>').join('');
+  document.querySelectorAll('.chip').forEach((c) => c.onclick = () => { document.getElementById('qIn').value = c.dataset.q; runOfflineTrace(c.dataset.q); });
+  document.getElementById('bTrace').onclick = () => runOfflineTrace(document.getElementById('qIn').value);
+  document.getElementById('qIn').onkeydown = (e) => { if (e.key === 'Enter') runOfflineTrace(e.target.value); };
+  document.getElementById('tTop').onclick = (e) => { showTop = !showTop; e.target.classList.toggle('on', showTop); drawBoard(); };
+  document.getElementById('tBot').onclick = (e) => { showBot = !showBot; e.target.classList.toggle('on', showBot); drawBoard(); };
+  document.getElementById('tSilk').onclick = (e) => { showSilk = !showSilk; e.target.classList.toggle('on', showSilk); drawBoard(); };
+  document.getElementById('bFit').onclick = () => { vb = Object.assign({}, initVb); applyVb(); };
+  document.getElementById('bClear').onclick = () => { hlNet=''; redPin=null; blkPin=null; suspPins=[]; curTrace=null; hud.textContent='已清除高亮'; drawBoard(); renderSide(); };
+  document.getElementById('bReset').onclick = () => { recs={}; saveRecs(); renderSide(); };
+  document.getElementById('bExpMd').onclick = () => {
+    const p = DATA.plan, lines = ['# 上电点测实测单（'+DATA.boardName+'）', ''];
+    [...p.stage0, ...p.stage1, ...p.stage2].forEach((s) => {
+      const r = getRec(s.stepId);
+      lines.push('- ['+(r.st==='PASS'?'x':(r.st==='FAIL'?'!':' '))+'] **'+s.stepId+' '+(s.net||s.topic)+'**：'+(s.probe?s.probe.label:'')+(r.val?' — 实测 \`'+r.val+'\`':'')+(r.st?' ('+r.st+')':''));
+    });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\\n')], {type:'text/markdown;charset=utf-8'}));
+    a.download = DATA.boardName + '_焊台实测单.md'; a.click();
+  };
+
+  drawBoard(); renderSide();
+})();
+</script>
+</body>
+</html>`;
+  }
+
   async function focusProbeOnCanvas(target, edaRef) {
     const api = edaRef || ((typeof eda !== 'undefined') ? eda : ((typeof globalThis !== 'undefined') ? globalThis.eda : null));
     if (!api || !target) return false;
@@ -4681,6 +5305,7 @@
     traceFaultInBoard,
     evaluateProbeReading,
     renderBringupMarkdown,
+    renderBringupHtml,
     renderMarkdownReport,
     renderAiFixPrompt,
     renderShareCardCanvas,

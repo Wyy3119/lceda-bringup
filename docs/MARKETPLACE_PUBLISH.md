@@ -1,6 +1,6 @@
 # 嘉立创 EDA 专业版扩展市场（`jlcext.com`）上架清单与提审材料
 
-> 对应发布包：[`extension/dist/lceda-bringup-mirror_v0.27.0.eext`](../extension/dist/lceda-bringup-mirror_v0.27.0.eext)（MIT 开源 · 零外部依赖）
+> 对应发布包：[`extension/dist/lceda-bringup-mirror_v0.28.0.eext`](../extension/dist/lceda-bringup-mirror_v0.28.0.eext)（MIT 开源 · 零外部依赖）
 
 ---
 
@@ -61,7 +61,7 @@
 
 ## 四、提审复现步骤（供插件市场审核人员 3 分钟验证）
 
-1. 在嘉立创 EDA 专业版通过 **高级 → 扩展管理器 → 导入扩展** 导入 `lceda-bringup-mirror_v0.27.0.eext` 并启用；
+1. 在嘉立创 EDA 专业版通过 **高级 → 扩展管理器 → 导入扩展** 导入 `lceda-bringup-mirror_v0.28.0.eext` 并启用；
 2. 打开仓库内置公开案例 `cases/04_ai_highspeed_pitfalls/ai_highspeed_pitfalls.eprj3`（或任意自有 PCB）；
 3. 点击顶部菜单 **「照妖镜」→「一键打样前体检」**：
    - 核验弹窗正常加载并展示原生 DRC 与照妖镜评分对照；

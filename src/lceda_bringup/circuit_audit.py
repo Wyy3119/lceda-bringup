@@ -27,6 +27,14 @@ _BOOT_RE = re.compile(r"(^|[_-])(BOOT\d*|STRAPPING)\d*$", re.IGNORECASE)
 _NON_MCU_BOOT_RE = re.compile(r"(BUCK|BOOST|DCDC|SW|DRV|GATE|BST|PWR|TPS|MP\d|XL\d|LM\d|SY\d)[_-]?BOOT", re.IGNORECASE)
 _RESET_RE = re.compile(r"^(?:MCU_|STM_|ESP_|SYS_|CPU_)?(NRST|NRESET|RST_N|RESET_N|CHIP_EN|CHIP_PU)$", re.IGNORECASE)
 _LED_SKIP_META_RE = re.compile(r"WS2812|SK6812|APA102|RGB.?IC|BUILTIN|内置电阻|\b(5V|12V|24V)\b", re.IGNORECASE)
+_POL_CAP_RE = re.compile(
+    r"(?:^|[\s_\-/])(CP\d*|CAP-?POL|CAP-?SMD|CAP-?TH|ELEC|ALUM|TANT|SMD-?EC|CASE-?[ABCD]|EIA-?[ABCD]|3216-?18|3528-?21|6032-?28|7343-?31|D\d+(?:\.\d+)?X\d|Ø\d)|电解|钽电容|铝电解|有极性",
+    re.IGNORECASE,
+)
+_NEG_RAIL_RE = re.compile(r"(^|[_+-])(VEE|AVSS|DVSS|NEG|VNEG)|^-\d|[_-]-\d", re.IGNORECASE)
+_POS_PIN_RE = re.compile(r"^(1|\+|A|POS|P)$", re.IGNORECASE)
+_NEG_PIN_RE = re.compile(r"^(2|-|K|C|NEG|N)$", re.IGNORECASE)
+_MLCC_FP_RE = re.compile(r"(?:^|[^0-9])(0402|0603|0805|1206|1210)(?:[^0-9]|$)")
 _CRIT_SINGLE_NET_RE = re.compile(
     r"(^|[_-])(I2C\d*|IIC\d*|SDA|SCL|SPI\d*|MOSI|MISO|SCK|SCLK|UART\d*|USART\d*|TXD?|RXD?|USB|DP|DM|D[+-]|CC[12]|CAN|RS485|485|SWDIO|SWCLK|SWO|JTAG|NRST|NRESET|RST_N|BOOT\d*|VBUS|3V3|3\.3V|V3P3|5V|12V|24V|1V8|VBAT|VSYS|XTAL|OSC|HSE|LSE)([_-]|\d|$)",
     re.IGNORECASE,
@@ -663,6 +671,158 @@ def run_circuit_audit(project: BoardProject, include_highspeed: bool = True) -> 
                 "advisory": True,
                 "location": {"x_mm": round(p.x_mm, 3), "y_mm": round(p.y_mm, 3), "layer_id": p.layer_id},
             })
+
+    # 7.12 PWR-02: LDO / DC-DC 稳压器受控输出电源轨完全缺失对地滤波电容（P0 致命；输入轨交由 PWR-01 评估避免重复）
+    pwr02_seen: Set[Tuple[str, str]] = set()
+    for comp in project.components:
+        if comp.role != "regulator":
+            continue
+        rnets = sorted(n for n in comp_nets.get(comp.designator, set()) if is_power_net(n))
+        if len(rnets) < 2:
+            continue
+        vmap = [(n, infer_nominal_voltage(n)) for n in rnets]
+        known_vs = [v for _, v in vmap if v is not None]
+        max_v = max(known_vs) if known_vs else None
+        out_rails = (
+            [n for n, v in vmap if v is not None and v < max_v - 0.1]
+            if max_v is not None
+            else [n for n in rnets if not re.match(r"^(?:VBUS|VIN|VBAT|VSYS)(?:[_-]|$)", n, re.IGNORECASE)]
+        )
+        for pn in out_rails:
+            pkey = (comp.designator, pn)
+            if pkey in pwr02_seen:
+                continue
+            has_cap = any(
+                pn in comp_nets.get(cp.designator, set()) and any(is_gnd_net(g) for g in comp_nets.get(cp.designator, set()))
+                for cp in capacitors_all
+            )
+            if not has_cap:
+                pwr02_seen.add(pkey)
+                findings.append({
+                    "rule_id": "PWR-02",
+                    "severity": "P0",
+                    "category": "power",
+                    "net": pn,
+                    "target": f"{comp.display_label()} ({pn})",
+                    "message": f"稳压器 {comp.display_label()} 输出轨 {pn} 完全缺失对地滤波电容，上电易自激震荡或过冲烧芯片，请就近补加 10µF+100nF 滤波电容",
+                    "advisory": False,
+                    "location": {"x_mm": round(comp.x_mm, 3), "y_mm": round(comp.y_mm, 3), "layer_id": comp.layer_id},
+                })
+
+    # 7.13 PWR-03: 有极性电容（铝电解/钽电容）正负极疑似反接（P0 致命，自动排除负压轨）
+    for comp in capacitors_all:
+        meta = f"{comp.footprint_name} {comp.part_number} {comp.value} {' '.join(comp.tags)}"
+        if not _POL_CAP_RE.search(meta):
+            continue
+        cpads = pads_by_des.get(comp.designator, [])
+        if len(cpads) != 2:
+            continue
+        pos_p = next((p for p in cpads if _POS_PIN_RE.match((p.pad_num or "").strip())), None)
+        neg_p = next((p for p in cpads if _NEG_PIN_RE.match((p.pad_num or "").strip())), None)
+        if pos_p and neg_p and is_gnd_net(pos_p.net) and is_power_net(neg_p.net) and not _NEG_RAIL_RE.search(neg_p.net):
+            findings.append({
+                "rule_id": "PWR-03",
+                "severity": "P0",
+                "category": "power",
+                "net": f"{neg_p.net}/{pos_p.net}",
+                "target": comp.display_label(),
+                "message": f"极性电容 {comp.display_label()} 正负极疑似反接（+接 {pos_p.net}，-接 {neg_p.net}），上电极易发热鼓包甚至炸裂",
+                "advisory": False,
+                "location": {"x_mm": round(comp.x_mm, 3), "y_mm": round(comp.y_mm, 3), "layer_id": comp.layer_id},
+            })
+
+    # 7.14 DFM-03 & JLC-01: 脆性 MLCC 距板边过近 + 100×100 mm 免费券红线
+    if project.outline:
+        ox0, oy0, ox1, oy1 = (
+            project.outline.min_x_mm,
+            project.outline.min_y_mm,
+            project.outline.max_x_mm,
+            project.outline.max_y_mm,
+        )
+        bw, bh = ox1 - ox0, oy1 - oy0
+        if bw >= 15.0 and bh >= 15.0:
+            mlcc_edge_hits: List[Tuple[float, Component]] = []
+            for comp in capacitors_all:
+                m_fp = _MLCC_FP_RE.search(comp.footprint_name or "")
+                if not m_fp:
+                    continue
+                thresh = 0.35 if m_fp.group(1) == "0402" else 0.45
+                worst_clr = float("inf")
+                for p in pads_by_des.get(comp.designator, []):
+                    if p.hole_mm > 0 or p.layer_id == 12:
+                        continue
+                    hw, hh = (p.width_mm or 0.5) * 0.5, (p.height_mm or 0.5) * 0.5
+                    clr = min((p.x_mm - hw) - ox0, ox1 - (p.x_mm + hw), (p.y_mm - hh) - oy0, oy1 - (p.y_mm + hh))
+                    if clr >= -0.25 and clr < worst_clr:
+                        worst_clr = clr
+                if worst_clr < thresh:
+                    mlcc_edge_hits.append((max(0.0, round(worst_clr, 2)), comp))
+            mlcc_edge_hits.sort(key=lambda x: x[0])
+            if mlcc_edge_hits:
+                c0_clr, c0 = mlcc_edge_hits[0]
+                names = "、".join(f"{c.designator}({clr}mm)" for clr, c in mlcc_edge_hits[:4])
+                findings.append({
+                    "rule_id": "DFM-03",
+                    "severity": "P1",
+                    "category": "dfm",
+                    "net": "",
+                    "target": names,
+                    "message": f"{len(mlcc_edge_hits)} 颗 MLCC 陶瓷电容距板边过近（最近 {c0.designator} 仅 {c0_clr} mm），V-Cut 分板/拧壳易内裂短路，建议内移 ≥ 0.6 mm",
+                    "advisory": True,
+                    "location": {"x_mm": round(c0.x_mm, 3), "y_mm": round(c0.y_mm, 3), "layer_id": c0.layer_id},
+                })
+        if bw > 100.2 or bh > 100.2:
+            over_max = round(max(bw - 100.0, bh - 100.0), 2)
+            near_free = bw <= 120.0 and bh <= 120.0
+            findings.append({
+                "rule_id": "JLC-01",
+                "severity": "INFO",
+                "category": "dfm",
+                "net": "",
+                "target": f"{bw:.1f}×{bh:.1f} mm",
+                "message": (
+                    f"板框 {bw:.1f}×{bh:.1f} mm 仅超嘉立创 100×100 mm 免费券上限 {over_max} mm，略缩边框即可享免费打样"
+                    if near_free
+                    else f"板框尺寸 {bw:.1f}×{bh:.1f} mm（超出 100×100 mm 免费券上限，下单按面积计费）"
+                ),
+                "advisory": True,
+            })
+
+    # 7.15 JLC-02 / JLC-03: 嘉立创经济工艺过孔尺寸与最小线宽门槛
+    has_inner_cu = any(15 <= t.layer_id <= 46 for t in project.traces) or any(15 <= r.layer_id <= 46 for r in project.copper_regions)
+    est_layers = max(2, len(project.stackup_order) if len(project.stackup_order) >= 4 else (4 if has_inner_cu else 2))
+    jlc_min_drill = 0.19 if est_layers >= 4 else 0.29
+    jlc_min_dia = 0.34 if est_layers >= 4 else 0.44
+    bad_vias = [v for v in project.vias if (0 < v.hole_mm < jlc_min_drill) or (0 < v.diameter_mm < jlc_min_dia)]
+    if bad_vias:
+        v0 = bad_vias[0]
+        min_hd = min((v.hole_mm for v in bad_vias if v.hole_mm > 0), default=0.0)
+        min_d = min((v.diameter_mm for v in bad_vias if v.diameter_mm > 0), default=0.0)
+        findings.append({
+            "rule_id": "JLC-02",
+            "severity": "P1",
+            "category": "dfm",
+            "net": v0.net,
+            "target": f"{len(bad_vias)} 颗过孔",
+            "message": f"{len(bad_vias)} 颗过孔低于嘉立创 {est_layers} 层经济工艺门槛（最小 {min_hd:.2f}/{min_d:.2f} mm），易触发特种工艺加价",
+            "advisory": True,
+            "location": {"x_mm": round(v0.x_mm, 3), "y_mm": round(v0.y_mm, 3), "layer_id": 12},
+        })
+    jlc_min_trace = 0.088 if est_layers >= 4 else 0.124
+    thin_jlc_lines = [t for t in project.traces if not t.is_arc and 0 < t.width_mm < jlc_min_trace]
+    if thin_jlc_lines:
+        t0 = thin_jlc_lines[0]
+        min_w = min(t.width_mm for t in thin_jlc_lines)
+        findings.append({
+            "rule_id": "JLC-03",
+            "severity": "P1",
+            "category": "dfm",
+            "net": t0.net,
+            "target": f"{len(thin_jlc_lines)} 段细线",
+            "message": f"{len(thin_jlc_lines)} 段走线细于嘉立创 {est_layers} 层经济工艺最小线宽（最细 {min_w:.3f} mm），易失去免费/经济价并增加断线风险",
+            "advisory": True,
+            "location": {"x_mm": round((t0.start_mm[0] + t0.end_mm[0]) / 2, 3), "y_mm": round((t0.start_mm[1] + t0.end_mm[1]) / 2, 3), "layer_id": t0.layer_id},
+        })
 
     # 8. DFT-01: 关键电源轨专用测试点覆盖率统计（信息级提示）
     rails_without_tp = [r["net"] for r in power_tree["power_rails"] if not r["dedicated_testpoints"]]

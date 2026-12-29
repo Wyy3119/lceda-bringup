@@ -147,6 +147,60 @@ class TestHighSpeedAudit(unittest.TestCase):
         self.assertIn("HS-09", by_rule)
         self.assertEqual(audit["highspeed"]["counts_total"]["HS-09"], 1)
 
+    def test_v28_power_safety_mlcc_edge_and_jlc_economy_rules(self):
+        """v0.28.0: PWR-02 / PWR-03 / DFM-03 / JLC-01 / JLC-02 / JLC-03 规则与负压轨防误报验证。"""
+        proj = BoardProject(
+            source_path="jlc_v28.eprj3",
+            pcb_name="jlc_v28.epcb2",
+            layers={1: "Top Layer", 2: "Bottom Layer"},
+            outline=BoardOutline(0.0, 0.0, 102.5, 80.0),
+            stackup_order=[1, 2],
+            components=[
+                Component(id="u1", designator="U1", part_number="AMS1117-3.3", role="regulator", x_mm=30.0, y_mm=30.0, layer_id=1),
+                Component(id="c_in", designator="C1", part_number="10uF", footprint_name="C0805", role="capacitor", x_mm=25.0, y_mm=30.0, layer_id=1),
+                Component(id="c_pol", designator="C2", part_number="100uF", footprint_name="CAP-SMD_D6.3X5.4", role="capacitor", x_mm=40.0, y_mm=30.0, layer_id=1),
+                Component(id="c_neg", designator="C3", part_number="47uF", footprint_name="CAP-SMD_D6.3X5.4", role="capacitor", x_mm=50.0, y_mm=30.0, layer_id=1),
+                Component(id="c_edge", designator="C4", part_number="100nF", footprint_name="C0805", role="capacitor", x_mm=0.6, y_mm=40.0, layer_id=1),
+            ],
+            pads=[
+                Pad("U1", "3", "5V", 1, 29.0, 30.0, 1.0, 1.0),
+                Pad("U1", "2", "3V3", 1, 31.0, 30.0, 1.0, 1.0),
+                Pad("U1", "1", "GND", 1, 30.0, 29.0, 1.0, 1.0),
+                Pad("C1", "1", "5V", 1, 25.0, 30.0, 0.8, 0.8),
+                Pad("C1", "2", "GND", 1, 26.0, 30.0, 0.8, 0.8),
+                # C2 正极(1)误接 GND，负极(2)接 5V -> 触发 PWR-03
+                Pad("C2", "1", "GND", 1, 39.0, 30.0, 1.2, 1.2),
+                Pad("C2", "2", "5V", 1, 41.0, 30.0, 1.2, 1.2),
+                # C3 负压轨 -12V 正极(1)接 GND 属于正常接法 -> 不得误报 PWR-03
+                Pad("C3", "1", "GND", 1, 49.0, 30.0, 1.2, 1.2),
+                Pad("C3", "2", "-12V", 1, 51.0, 30.0, 1.2, 1.2),
+                # C4 0805 MLCC 距左板边仅 0.1 mm -> 触发 DFM-03
+                Pad("C4", "1", "5V", 1, 0.6, 40.0, 1.0, 1.0),
+                Pad("C4", "2", "GND", 1, 2.0, 40.0, 1.0, 1.0),
+            ],
+            traces=[
+                TraceSegment("t_thin", "SIG_A", 1, (20.0, 10.0), (30.0, 10.0), 0.10),
+            ],
+            vias=[
+                Via("v_tiny", "SIG_A", 20.0, 10.0, hole_mm=0.20, diameter_mm=0.35),
+            ],
+        )
+        audit = run_circuit_audit(proj)
+        by_rule = {f["rule_id"]: f for f in audit["findings"]}
+        self.assertIn("PWR-02", by_rule)
+        self.assertEqual(by_rule["PWR-02"]["severity"], "P0")
+        self.assertEqual(by_rule["PWR-02"]["net"], "3V3")
+        self.assertIn("PWR-03", by_rule)
+        self.assertEqual(by_rule["PWR-03"]["severity"], "P0")
+        self.assertIn("C2", by_rule["PWR-03"]["target"])
+        self.assertFalse(any(f["rule_id"] == "PWR-03" and "C3" in f["target"] for f in audit["findings"]))
+        self.assertIn("DFM-03", by_rule)
+        self.assertIn("C4", by_rule["DFM-03"]["target"])
+        self.assertIn("JLC-01", by_rule)
+        self.assertEqual(by_rule["JLC-01"]["severity"], "INFO")
+        self.assertIn("JLC-02", by_rule)
+        self.assertIn("JLC-03", by_rule)
+
 
 if __name__ == "__main__":
     unittest.main()

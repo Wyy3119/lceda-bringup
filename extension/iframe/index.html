@@ -188,7 +188,7 @@
     </div>
     <div class="actions">
       <button class="primary" id="btnScan">体检</button>
-      <button id="btnAutoFix" title="执行确定性安全自动修（THM-01 散热焊盘地孔阵列 / HS-05 直角切 45° 倒角 / HS-06 孤立残桩清理 / POUR-02 删孤岛补孔 / HS-02 回流孔 / HS-08 电源加粗 / 等长），每步 DRC 护卫，支持审核后保存或一键回退">试修</button>
+      <button id="btnAutoFix" title="执行确定性安全自动修（THM-01 散热焊盘地孔阵列 / JLC-02/03 经济工艺过孔与线宽 / HS-05 直角切 45° 倒角 / HS-06 孤立残桩清理 / POUR-02 删孤岛补孔 / HS-02 回流孔 / HS-08 电源加粗 / 135° 等长），每步 DRC 护卫，支持审核后保存或一键回退">试修</button>
       <button id="btnBom" style="border-color:#059669;color:#059669;background:#ECFDF5" title="【真省钱·不碰走线】直连嘉立创系统库识别基础库/扩展库/未入库物料，支持同封装基础库一键试换与 CSV 导出（零假价格）">降本</button>
       <button id="btnBringup" style="border-color:#2563EB;color:#2563EB;background:#EFF6FF" title="【焊后测板·排障】自动生成防冒烟点测单（推荐红黑表笔焊盘）+ 输入故障症状画布高亮排查嫌疑器件（与 iBOM 焊接清单互补）">点测</button>
       <button id="btnAiFix" title="生成含真实 ID 与 DRC 自动回滚脚本的提示词，一键粘给 Claude / Cursor / Codex / 嘉立创 Agent">AI 修复</button>
@@ -405,7 +405,7 @@
       const attHtml = (pendingTx.attempts && pendingTx.attempts.length)
         ? `<details style="margin:4px 0 6px;font-size:11px;color:#92400E"><summary style="cursor:pointer">查看已自动尝试并回退的 ${pendingTx.attempts.length} 次候选方案</summary><ul style="margin:4px 0 0 18px">${pendingTx.attempts.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></details>`
         : '';
-      const hasChanges = (pendingTx.createdCompIds && pendingTx.createdCompIds.length) || pendingTx.createdViaIds.length || (pendingTx.createdLineIds && pendingTx.createdLineIds.length) || (pendingTx.deletedLines && pendingTx.deletedLines.length) || (pendingTx.modifiedLines && pendingTx.modifiedLines.length) || (pendingTx.modifiedPours && pendingTx.modifiedPours.length) || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
+      const hasChanges = (pendingTx.createdCompIds && pendingTx.createdCompIds.length) || pendingTx.createdViaIds.length || (pendingTx.createdLineIds && pendingTx.createdLineIds.length) || (pendingTx.deletedLines && pendingTx.deletedLines.length) || (pendingTx.modifiedLines && pendingTx.modifiedLines.length) || (pendingTx.modifiedVias && pendingTx.modifiedVias.length) || (pendingTx.modifiedPours && pendingTx.modifiedPours.length) || pendingTx.movedComponents.length || pendingTx.rebuiltPours;
       reviewHtml = `
         <div class="review-bar">
           <div class="rb-hd">🛠️ 协调试修预览中（尚未保存）${esc(drcTxt)}</div>
@@ -851,6 +851,7 @@
       <div class="punch" style="gap:6px;flex-wrap:wrap">
         <span style="font-size:11px;flex:1;min-width:150px">⚡ 已测 ${passCnt + failCnt}/${allSteps.length}（过 ${passCnt} · 挂 ${failCnt}）· 与 iBOM 互补</span>
         <button id="btnResetProbe" style="background:#fff;color:#64748B">清空记录</button>
+        <button id="btnExportPlanHtml" style="background:#fff;color:#059669;border-color:#059669" title="导出单文件离线 2D 交互点测工作台 HTML（脱离嘉立创，手机/平板/电脑焊台浏览器直接缩放点测与故障反查）">交互板图 HTML</button>
         <button id="btnExportPlanMd" style="background:#fff;color:#2563EB;border-color:#2563EB">导出单</button>
         <button id="btnBackFromBringup" style="background:#fff;color:#0F172A">返回体检</button>
       </div>
@@ -875,6 +876,12 @@
     if (back) back.addEventListener('click', () => render());
     const rst = document.getElementById('btnResetProbe');
     if (rst) rst.addEventListener('click', () => { probeStatus = {}; saveProbeStatus(p.boardName); traceResult = null; traceQuery = ''; renderBringupView(); });
+    const expHtml = document.getElementById('btnExportPlanHtml');
+    if (expHtml) expHtml.addEventListener('click', async () => {
+      const html = M.renderBringupHtml(lastBoard, p, effectiveResult(), probeStatus);
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      await saveBlob(blob, `${p.boardName}_离线点测台.html`);
+    });
     const exp = document.getElementById('btnExportPlanMd');
     if (exp) exp.addEventListener('click', async () => {
       const blob = new Blob([M.renderBringupMarkdown(p, probeStatus)], { type: 'text/markdown;charset=utf-8' });

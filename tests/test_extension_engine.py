@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = ROOT / "extension"
 ENGINE_JS = EXT_DIR / "iframe" / "engine.js"
-EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.27.0.eext"
+EEXT_PATH = EXT_DIR / "dist" / "lceda-bringup-mirror_v0.28.0.eext"
 
 
 def _find_node() -> str | None:
@@ -1166,6 +1166,81 @@ assert.ok(aiPrompt.includes('POUR-02') && aiPrompt.includes('全部重建') && a
   assert.ok(lcscLines[2].includes('"C85858"') && lcscLines[2].includes('保留原型号') && lcscLines[2].includes('耐压降额 50V→25V'), 'review_alt must keep original C-code and preserve derating warning');
   assert.ok(lcscLines[3].includes('"C14663"') && lcscLines[3].includes('"4"'));
   assert.ok(lcscLines[4].includes('未命中立创系统库'));
+
+  // 26. v0.28.0: PWR-02 / PWR-03 / DFM-03 / JLC-01/02/03 + JLC-02/03 auto-fix & rollback + offline interactive HTML bench
+  const v28ViaState = new Map([['v_tiny', { hd: 0.20 / M.MIL_TO_MM, d: 0.35 / M.MIL_TO_MM }]]);
+  const v28LineState = new Map([['t_thin', 0.10 / M.MIL_TO_MM]]);
+  const v28Eda = {
+    pcb_Drc: { check: async () => true },
+    pcb_PrimitiveVia: {
+      modify: async (id, opts) => {
+        const st = v28ViaState.get(id);
+        if (st) {
+          if (opts.holeDiameter != null) st.hd = opts.holeDiameter;
+          if (opts.diameter != null) st.d = opts.diameter;
+        }
+        return true;
+      },
+      create: async () => ({ getState_PrimitiveId: () => 'v_new' }),
+      delete: async () => true,
+    },
+    pcb_PrimitiveLine: {
+      modify: async (id, opts) => { if (opts.lineWidth != null) v28LineState.set(id, opts.lineWidth); return true; },
+      create: async () => ({ getState_PrimitiveId: () => 'l_new' }),
+      delete: async () => true,
+    },
+    pcb_PrimitivePour: { rebuildAllCopperRegions: async () => true },
+    pcb_SelectControl: { doSelectPrimitives: async () => true, clearSelected: async () => true },
+    pcb_Net: { unhighlightAllNets: async () => true },
+  };
+  const v28Board = {
+    name: 'v28_jlc_and_bench</script>',
+    components: [
+      { id: 'u1', designator: 'U1', name: 'AMS1117-3.3', role: 'regulator', x: 30, y: 30, layer: 1 },
+      { id: 'c1', designator: 'C1', name: '10uF', footprint: 'C0805', role: 'capacitor', x: 25, y: 30, layer: 1 },
+      { id: 'c2', designator: 'C2', name: '100uF', footprint: 'CAP-SMD_D6.3X5.4', role: 'capacitor', x: 40, y: 30, layer: 1 },
+      { id: 'c3', designator: 'C3', name: '47uF', footprint: 'CAP-SMD_D6.3X5.4', role: 'capacitor', x: 50, y: 30, layer: 1 },
+      { id: 'c4', designator: 'C4', name: '100nF', footprint: 'C0805', role: 'capacitor', x: 0.6, y: 40, layer: 1 },
+    ],
+    pads: [
+      { id: 'pu3', designator: 'U1', padNum: '3', net: '5V', x: 29, y: 30, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'pu2', designator: 'U1', padNum: '2', net: '3V3', x: 31, y: 30, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'pu1', designator: 'U1', padNum: '1', net: 'GND', x: 30, y: 29, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'pc1a', designator: 'C1', padNum: '1', net: '5V', x: 25, y: 30, w: 0.8, h: 0.8, layer: 1 },
+      { id: 'pc1b', designator: 'C1', padNum: '2', net: 'GND', x: 26, y: 30, w: 0.8, h: 0.8, layer: 1 },
+      { id: 'pc2a', designator: 'C2', padNum: '1', net: 'GND', x: 39, y: 30, w: 1.2, h: 1.2, layer: 1 },
+      { id: 'pc2b', designator: 'C2', padNum: '2', net: '5V', x: 41, y: 30, w: 1.2, h: 1.2, layer: 1 },
+      { id: 'pc3a', designator: 'C3', padNum: '1', net: 'GND', x: 49, y: 30, w: 1.2, h: 1.2, layer: 1 },
+      { id: 'pc3b', designator: 'C3', padNum: '2', net: '-12V', x: 51, y: 30, w: 1.2, h: 1.2, layer: 1 },
+      { id: 'pc4a', designator: 'C4', padNum: '1', net: '5V', x: 0.6, y: 40, w: 1.0, h: 1.0, layer: 1 },
+      { id: 'pc4b', designator: 'C4', padNum: '2', net: 'GND', x: 2.0, y: 40, w: 1.0, h: 1.0, layer: 1 },
+    ],
+    traces: [{ id: 't_thin', net: 'SIG_A', layer: 1, x1: 20, y1: 10, x2: 30, y2: 10, w: 0.10 }],
+    vias: [{ id: 'v_tiny', net: 'SIG_A', x: 20, y: 10, hd: 0.20, d: 0.35 }],
+    copperRegions: [], keepouts: [], outlineBbox: [0, 0, 102.5, 80], stackupOrder: [1, 2],
+    drc: { executed: true, count: 0, summaries: [] },
+  };
+  const r28 = M.buildAuditResult(v28Board);
+  assert.ok(r28.findings.some(f => f.ruleId === 'PWR-02' && f.severity === 'P0' && f.nets.includes('3V3')), 'missing LDO output cap must trigger PWR-02 P0');
+  assert.ok(r28.findings.some(f => f.ruleId === 'PWR-03' && f.severity === 'P0' && f.title.includes('C2')), 'reversed polarized cap C2 must trigger PWR-03 P0');
+  assert.ok(!r28.findings.some(f => f.ruleId === 'PWR-03' && f.title.includes('C3')), 'negative rail cap C3 must NOT false-trigger PWR-03');
+  assert.ok(r28.findings.some(f => f.ruleId === 'DFM-03' && f.target.includes('C4')), 'MLCC C4 near edge must trigger DFM-03');
+  assert.ok(r28.findings.some(f => f.ruleId === 'JLC-01' && f.severity === 'INFO' && f.title.includes('2.5')));
+  assert.ok(r28.findings.some(f => f.ruleId === 'JLC-02' && f.severity === 'P1'));
+  assert.ok(r28.findings.some(f => f.ruleId === 'JLC-03' && f.severity === 'P1'));
+  const tx28 = await M.applyPreviewFixes(r28, v28Board, v28Eda);
+  assert.strictEqual(tx28.modifiedVias.length, 1, 'JLC-02 must upgrade undersized via');
+  assert.ok(Math.abs(v28ViaState.get('v_tiny').hd * M.MIL_TO_MM - 0.30) < 0.01 && Math.abs(v28ViaState.get('v_tiny').d * M.MIL_TO_MM - 0.50) < 0.01);
+  assert.strictEqual(tx28.modifiedLines.length, 1, 'JLC-03 must widen thin trace');
+  assert.ok(Math.abs(v28LineState.get('t_thin') * M.MIL_TO_MM - 0.15) < 0.01);
+  await M.rollbackPreviewFixes(tx28, v28Eda);
+  assert.ok(Math.abs(v28ViaState.get('v_tiny').hd * M.MIL_TO_MM - 0.20) < 0.01 && Math.abs(v28LineState.get('t_thin') * M.MIL_TO_MM - 0.10) < 0.01, 'rollback must restore exact original via & trace dims');
+  const htmlBench = M.renderBringupHtml(v28Board, M.buildBringupPlan(v28Board, r28), r28, { 'S0-1': { st: 'PASS', val: 'OL' } });
+  assert.ok(htmlBench.includes('<!doctype html>') && htmlBench.includes('<svg') && htmlBench.includes('离线点测与排障工作台'));
+  assert.ok(!htmlBench.includes('v28_jlc_and_bench</script>'), 'renderBringupHtml must escape </script> in embedded JSON');
+  const mScr = htmlBench.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(mScr && mScr[1].length > 500, 'offline HTML must embed valid interactive JS');
+  new (require('vm').Script)(mScr[1]);
 
   assert.strictEqual(await M.commitPreviewFixes(mockEda), true);
   assert.strictEqual(state.saved, 1, 'commit must save once');
